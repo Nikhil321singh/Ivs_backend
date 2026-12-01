@@ -259,6 +259,15 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
   const { safePage, safeLimit, skip } = paginate({ page, limit });
   const match = dateMatch(from, to);
 
+  // A group filter already discards every other kind, so there's no point
+  // unioning (scanning + projecting) a ledger whose rows won't survive it.
+  const allow = (kind) => !group || !GROUP_KINDS[group] || GROUP_KINDS[group].includes(kind);
+  const UNION_KIND = {
+    [VendorPayment.collection.name]: 'VENDOR_PAYMENT',
+    [WalletTransaction.collection.name]: 'WALLET',
+    [EntitlementTransaction.collection.name]: 'ENTITLEMENT',
+  };
+
   const normalised = [
     { $match: match },
     {
@@ -381,8 +390,12 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
     normalised.push({ $match: { razorpayPaymentId: { $ne: null, $not: /^pay_/ } } });
   }
 
+  // Base Payment stage always runs (the aggregate is rooted on it); a WALLET/
+  // CREDIT-only query drops its PAYMENT rows via the group $match above.
+  const pruned = normalised.filter((s) => !s.$unionWith || allow(UNION_KIND[s.$unionWith.coll]));
+
   const [facet] = await Payment.aggregate([
-    ...normalised,
+    ...pruned,
     {
       $facet: {
         items: [
