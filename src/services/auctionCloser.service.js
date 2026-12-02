@@ -504,6 +504,7 @@ module.exports = {
   activateDue,
   closeExpired,
   expireUnpaid,
+  passOfferDown,
   revertExpiredReservations,
   sweep,
   startSweeper,
