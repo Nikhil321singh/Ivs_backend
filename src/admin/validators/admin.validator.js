@@ -412,6 +412,42 @@ const vendorIdParamValidator = [
   param('vendorId').isMongoId().withMessage('A valid vendor id is required.'),
 ];
 
+const recordNeftValidator = [
+  body('auctionId').isMongoId().withMessage('A valid auction id is required.'),
+  body('kind')
+    .isIn(['AUCTION_WIN', 'BUY_NOW'])
+    .withMessage('kind must be AUCTION_WIN or BUY_NOW.'),
+  body('bankRef')
+    .trim()
+    .notEmpty()
+    .withMessage('The bank transaction reference is required.')
+    .isLength({ max: 120 }),
+  body('method')
+    .optional()
+    .isIn(['NEFT', 'IMPS', 'MANUAL'])
+    .withMessage('method must be NEFT, IMPS or MANUAL.'),
+  // A buyer is only named for BUY_NOW; a win's buyer is the auction's winner.
+  body('buyerMobile')
+    .if(body('kind').equals('BUY_NOW'))
+    .trim()
+    .notEmpty()
+    .withMessage('buyerMobile is required for a BUY_NOW settlement.'),
+];
+
+const neftIdParamValidator = [
+  param('id').isMongoId().withMessage('A valid settlement id is required.'),
+];
+
+const rejectNeftValidator = [
+  ...neftIdParamValidator,
+  body('reason')
+    .trim()
+    .notEmpty()
+    .withMessage('A reason is required when rejecting a settlement.')
+    .isLength({ max: 500 })
+    .withMessage('reason must be 500 characters or fewer.'),
+];
+
 const createVendorValidator = [
   body('name').trim().notEmpty().withMessage('name is required.').isLength({ max: 120 }),
   body('email')
@@ -479,4 +515,7 @@ module.exports = {
   createVendorValidator,
   updateVendorValidator,
   grantLicencesValidator,
+  recordNeftValidator,
+  neftIdParamValidator,
+  rejectNeftValidator,
 };
