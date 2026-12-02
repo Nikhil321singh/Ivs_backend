@@ -375,6 +375,7 @@ const reopenAuctionPayment = asyncHandler(async (req, res) => {
 
 const PASS_MESSAGE = {
   PASSED_DOWN: MESSAGES.AUCTION.BID_PASSED,
+  AWARDED: MESSAGES.AUCTION.BID_AWARDED,
   ENDED_EXPIRED: MESSAGES.AUCTION.PASS_NO_BIDDER,
   WIN_RESTORED: MESSAGES.AUCTION.WIN_RESTORED,
 };
@@ -382,7 +383,8 @@ const PASS_MESSAGE = {
 const passAuctionBid = asyncHandler(async (req, res) => {
   const { auction, action } = await auctionAdminService.passOrReopen(
     req.params.auctionId,
-    req.admin._id
+    req.admin._id,
+    { bidderId: req.body.bidderId }
   );
 
   successResponse(res, httpStatus.OK, PASS_MESSAGE[action] || MESSAGES.AUCTION.BID_PASSED, { auction });

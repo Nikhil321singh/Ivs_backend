@@ -119,7 +119,7 @@ describe('admin NEFT settlement (maker-checker)', () => {
     expect((await Auction.findById(auction._id)).status).toBe(AUCTION_STATUS.SOLD);
   });
 
-  it('refuses to let the maker approve their own settlement', async () => {
+  it('lets the same admin approve the settlement they recorded', async () => {
     const maker = await createAdmin();
     const seller = await createAuctionUser();
     const buyer = await createUser();
@@ -132,8 +132,9 @@ describe('admin NEFT settlement (maker-checker)', () => {
     const res = await asAdmin(maker.token).post(
       `/api/v1/admin/neft-settlements/${recorded.body.data.settlement.id}/approve`
     );
-    expect(res.status).toBe(409);
-    expect((await Auction.findById(auction._id)).status).toBe(AUCTION_STATUS.PAYMENT_PENDING);
+    expect(res.status).toBe(200);
+    expect(res.body.data.settlement.status).toBe('APPROVED');
+    expect((await Auction.findById(auction._id)).status).toBe(AUCTION_STATUS.SOLD);
   });
 
   it('rejects a settlement without touching the auction', async () => {

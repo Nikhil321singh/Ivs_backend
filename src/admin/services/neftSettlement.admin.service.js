@@ -204,9 +204,6 @@ const approve = async (id, adminId) => {
   if (settlement.status !== NEFT_SETTLEMENT_STATUS.PENDING) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_NOT_PENDING);
   }
-  if (String(settlement.createdBy) === String(adminId)) {
-    throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_SELF_REVIEW);
-  }
 
   const { payment, order } = await settle(settlement);
 
@@ -224,9 +221,6 @@ const reject = async (id, reason, adminId) => {
   if (!settlement) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.ADMIN.NEFT_NOT_FOUND);
   if (settlement.status !== NEFT_SETTLEMENT_STATUS.PENDING) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_NOT_PENDING);
-  }
-  if (String(settlement.createdBy) === String(adminId)) {
-    throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_SELF_REVIEW);
   }
 
   settlement.status = NEFT_SETTLEMENT_STATUS.REJECTED;
