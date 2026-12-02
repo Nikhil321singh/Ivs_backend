@@ -24,6 +24,7 @@ const {
   confirmS3PhotoValidator,
   biddingKycIdParamValidator,
   rejectBiddingKycValidator,
+  passBidValidator,
   recordNeftValidator,
   neftIdParamValidator,
   rejectNeftValidator,
@@ -1074,7 +1075,7 @@ router.post(
 router.post(
   '/auctions/:auctionId/pass-bid',
   adminAuth,
-  adminAuctionIdParamValidator,
+  passBidValidator,
   validateRequest,
   adminController.passAuctionBid
 );

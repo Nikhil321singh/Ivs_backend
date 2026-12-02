@@ -699,7 +699,21 @@ const reopenPayment = async (auctionId, adminId) => {
  *    the one that expired — since a multi-bidder cascade needs each lower bid
  *    reasoned about.
  */
-const passOrReopen = async (auctionId, adminId) => {
+const notifySafely = async (userId, { title, body, auctionId, dueAt }) => {
+  if (!userId) return;
+  try {
+    await notificationService.notifyUser(userId, {
+      title,
+      body,
+      type: NOTIFICATION_TYPE.AUCTION,
+      data: { auctionId: String(auctionId), ...(dueAt ? { paymentDueAt: dueAt.toISOString() } : {}) },
+    });
+  } catch (err) {
+    console.error('[Auction] notification failed', String(userId), err.message);
+  }
+};
+
+const passOrReopen = async (auctionId, adminId, { bidderId = null } = {}) => {
   const auction = await Auction.findById(auctionId).lean();
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
@@ -710,10 +724,54 @@ const passOrReopen = async (auctionId, adminId) => {
       throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NO_PENDING_WINNER);
     }
 
-    const [windowHours, secondChance] = await Promise.all([
-      settingsService.get(SETTING_KEYS.AUCTION_PAYMENT_WINDOW_HOURS),
-      settingsService.get(SETTING_KEYS.AUCTION_SECOND_CHANCE_ENABLED),
-    ]);
+    const windowHours = await settingsService.get(SETTING_KEYS.AUCTION_PAYMENT_WINDOW_HOURS);
+
+    // Explicit target: the admin picked exactly who to award it to. The chosen
+    // bidder pays THEIR OWN highest bid, same rule as the automatic cascade.
+    if (bidderId) {
+      if (String(bidderId) === String(auction.winnerId)) {
+        throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.ALREADY_WINNER);
+      }
+      const chosen = await Bid.findOne({ auctionId: auction._id, bidderId })
+        .sort({ amountPaise: -1, createdAt: 1 })
+        .lean();
+      if (!chosen) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.BIDDER_NO_BID);
+
+      const dueAt = new Date(now.getTime() + windowHours * 60 * 60 * 1000);
+      const failedBidderId = auction.winnerId;
+      const claimed = await Auction.findOneAndUpdate(
+        { _id: auction._id, status: AUCTION_STATUS.PAYMENT_PENDING, winnerId: auction.winnerId },
+        {
+          $set: {
+            winnerId: chosen.bidderId,
+            winningBidId: chosen._id,
+            salePricePaise: chosen.amountPaise,
+            paymentDueAt: dueAt,
+          },
+          $addToSet: { passedBidderIds: failedBidderId },
+        },
+        { new: true }
+      );
+      if (!claimed) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CANNOT_PASS);
+
+      if (auction.winningBidId) {
+        await Bid.updateOne({ _id: auction.winningBidId }, { status: BID_STATUS.EXPIRED });
+      }
+      await Bid.updateOne({ _id: chosen._id }, { status: BID_STATUS.WON });
+
+      const rupees = '₹' + (chosen.amountPaise / 100).toLocaleString('en-IN');
+      const label = `${claimed.device?.brand || ''} ${claimed.device?.model || ''}`.trim() || 'the device';
+      await Promise.all([
+        notifySafely(failedBidderId, { title: 'Payment window closed', body: `${label} has been offered to another bidder.`, auctionId: claimed._id }),
+        notifySafely(chosen.bidderId, { title: 'The device is yours if you want it', body: `${label} is offered to you at your bid of ${rupees}. Pay within ${windowHours} hours to claim it.`, auctionId: claimed._id, dueAt }),
+        notifySafely(claimed.sellerId, { title: 'Buyer changed', body: `${label} has been offered to a different bidder at ${rupees}.`, auctionId: claimed._id }),
+      ]);
+
+      console.warn('[Auction] bid awarded to chosen bidder by admin', String(auctionId), '->', String(chosen.bidderId), 'by', String(adminId));
+      return { auction: auctionService.decorate(claimed, {}), action: 'AWARDED' };
+    }
+
+    const secondChance = await settingsService.get(SETTING_KEYS.AUCTION_SECOND_CHANCE_ENABLED);
 
     // Force this holder's window to lapse so passOfferDown's own guard fires.
     await Auction.updateOne(

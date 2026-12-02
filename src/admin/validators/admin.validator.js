@@ -412,6 +412,11 @@ const vendorIdParamValidator = [
   param('vendorId').isMongoId().withMessage('A valid vendor id is required.'),
 ];
 
+const passBidValidator = [
+  ...adminAuctionIdParamValidator,
+  body('bidderId').optional().isMongoId().withMessage('A valid bidder id is required.'),
+];
+
 const recordNeftValidator = [
   body('auctionId').isMongoId().withMessage('A valid auction id is required.'),
   body('kind')
@@ -515,6 +520,7 @@ module.exports = {
   createVendorValidator,
   updateVendorValidator,
   grantLicencesValidator,
+  passBidValidator,
   recordNeftValidator,
   neftIdParamValidator,
   rejectNeftValidator,

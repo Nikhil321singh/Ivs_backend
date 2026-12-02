@@ -209,8 +209,11 @@ module.exports = {
     PAYMENT_REOPENED: 'Payment window extended. The bidder has been notified.',
     CANNOT_PASS: 'This auction cannot be passed on or reopened from its current state.',
     BID_PASSED: 'Done — the device has been offered to the next bidder.',
+    BID_AWARDED: 'Done — the device has been offered to the selected bidder.',
     PASS_NO_BIDDER: 'No eligible next bidder — the auction is now marked expired.',
     WIN_RESTORED: 'Done — the bidder has their payment window back.',
+    ALREADY_WINNER: 'That bidder is already the current winner.',
+    BIDDER_NO_BID: 'That bidder has no bid on this auction.',
   },
   ORDER: {
     CREATED: 'Order created successfully.',
