@@ -5,8 +5,10 @@ const MESSAGES = require('../../constants/messages');
 const adminService = require('../services/admin.service');
 const vendorAdminService = require('../services/vendor.admin.service');
 const subscriptionAdminService = require('../services/subscription.admin.service');
+const paymentsAdminService = require('../services/payments.admin.service');
 const auctionAdminService = require('../services/auction.admin.service');
 const biddingKycAdminService = require('../services/biddingKyc.admin.service');
+const neftSettlementAdminService = require('../services/neftSettlement.admin.service');
 const orderService = require('../../services/order.service');
 const settingsService = require('../../services/settings.service');
 const notificationService = require('../../services/notification.service');
@@ -57,6 +59,18 @@ const listTransactions = asyncHandler(async (req, res) => {
   const data = await adminService.listTransactions(req.query);
 
   successResponse(res, httpStatus.OK, MESSAGES.ADMIN.TRANSACTIONS_FETCHED, data);
+});
+
+const getPaymentsSummary = asyncHandler(async (req, res) => {
+  const data = await paymentsAdminService.getPaymentsSummary(req.query);
+
+  successResponse(res, httpStatus.OK, MESSAGES.ADMIN.PAYMENTS_SUMMARY_FETCHED, data);
+});
+
+const listPaymentsDetailed = asyncHandler(async (req, res) => {
+  const data = await paymentsAdminService.listPaymentsDetailed(req.query);
+
+  successResponse(res, httpStatus.OK, MESSAGES.ADMIN.PAYMENTS_FETCHED, data);
 });
 
 const listImeiChecks = asyncHandler(async (req, res) => {
@@ -359,6 +373,23 @@ const reopenAuctionPayment = asyncHandler(async (req, res) => {
   successResponse(res, httpStatus.OK, MESSAGES.AUCTION.PAYMENT_REOPENED, { auction });
 });
 
+const PASS_MESSAGE = {
+  PASSED_DOWN: MESSAGES.AUCTION.BID_PASSED,
+  AWARDED: MESSAGES.AUCTION.BID_AWARDED,
+  ENDED_EXPIRED: MESSAGES.AUCTION.PASS_NO_BIDDER,
+  WIN_RESTORED: MESSAGES.AUCTION.WIN_RESTORED,
+};
+
+const passAuctionBid = asyncHandler(async (req, res) => {
+  const { auction, action } = await auctionAdminService.passOrReopen(
+    req.params.auctionId,
+    req.admin._id,
+    { bidderId: req.body.bidderId }
+  );
+
+  successResponse(res, httpStatus.OK, PASS_MESSAGE[action] || MESSAGES.AUCTION.BID_PASSED, { auction });
+});
+
 /* ---- Orders ------------------------------------------------------- */
 
 const listOrders = asyncHandler(async (req, res) => {
@@ -421,6 +452,36 @@ const rejectBiddingKyc = asyncHandler(async (req, res) => {
   successResponse(res, httpStatus.OK, MESSAGES.BIDDING_KYC.REJECTED, { application });
 });
 
+/* ---- NEFT / off-platform settlement (maker-checker) --------------- */
+
+const recordNeftSettlement = asyncHandler(async (req, res) => {
+  const settlement = await neftSettlementAdminService.record(req.body, req.admin._id);
+
+  successResponse(res, httpStatus.CREATED, MESSAGES.ADMIN.NEFT_RECORDED, { settlement });
+});
+
+const listNeftSettlements = asyncHandler(async (req, res) => {
+  const data = await neftSettlementAdminService.list(req.query);
+
+  successResponse(res, httpStatus.OK, MESSAGES.ADMIN.NEFT_LIST_FETCHED, data);
+});
+
+const approveNeftSettlement = asyncHandler(async (req, res) => {
+  const settlement = await neftSettlementAdminService.approve(req.params.id, req.admin._id);
+
+  successResponse(res, httpStatus.OK, MESSAGES.ADMIN.NEFT_APPROVED, { settlement });
+});
+
+const rejectNeftSettlement = asyncHandler(async (req, res) => {
+  const settlement = await neftSettlementAdminService.reject(
+    req.params.id,
+    req.body.reason,
+    req.admin._id
+  );
+
+  successResponse(res, httpStatus.OK, MESSAGES.ADMIN.NEFT_REJECTED, { settlement });
+});
+
 /* ---- Vendor licence management ------------------------------------ */
 
 const createVendor = asyncHandler(async (req, res) => {
@@ -465,6 +526,8 @@ module.exports = {
   getSettings,
   updateSettings,
   listTransactions,
+  getPaymentsSummary,
+  listPaymentsDetailed,
   listImeiChecks,
   listUsers,
   getUser,
@@ -496,6 +559,7 @@ module.exports = {
   publishListing,
   relistAuction,
   reopenAuctionPayment,
+  passAuctionBid,
   listOrders,
   updateOrder,
   vendorSettlement,
@@ -503,6 +567,10 @@ module.exports = {
   getBiddingKyc,
   approveBiddingKyc,
   rejectBiddingKyc,
+  recordNeftSettlement,
+  listNeftSettlements,
+  approveNeftSettlement,
+  rejectNeftSettlement,
   createVendor,
   listVendors,
   getVendor,

@@ -24,6 +24,10 @@ const {
   confirmS3PhotoValidator,
   biddingKycIdParamValidator,
   rejectBiddingKycValidator,
+  passBidValidator,
+  recordNeftValidator,
+  neftIdParamValidator,
+  rejectNeftValidator,
   vendorIdParamValidator,
   createVendorValidator,
   updateVendorValidator,
@@ -134,6 +138,41 @@ router.patch(
  *       200: { description: Transactions fetched }
  */
 router.get('/transactions', adminAuth, adminController.listTransactions);
+
+/**
+ * @openapi
+ * /admin/payments/summary:
+ *   get:
+ *     tags: [Admin]
+ *     summary: Totals per payment purpose (top-up, plan, bidding, IMEI check, etc.) over a date range
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: from, schema: { type: string, example: 2026-01-01 } }
+ *       - { in: query, name: to, schema: { type: string, example: 2026-12-31 } }
+ *     responses:
+ *       200: { description: Payments summary fetched }
+ */
+router.get('/payments/summary', adminAuth, adminController.getPaymentsSummary);
+
+/**
+ * @openapi
+ * /admin/payments:
+ *   get:
+ *     tags: [Admin]
+ *     summary: Detailed payment statement across all sources, with Razorpay IDs and payer details
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20 } }
+ *       - { in: query, name: group, schema: { type: string, enum: [CASH, WALLET, CREDIT] } }
+ *       - { in: query, name: status, schema: { type: string, enum: [PAID, FAILED, REFUNDED] } }
+ *       - { in: query, name: method, schema: { type: string, enum: [RAZORPAY, BANK_IMPS] } }
+ *       - { in: query, name: from, schema: { type: string, example: 2026-01-01 } }
+ *       - { in: query, name: to, schema: { type: string, example: 2026-12-31 } }
+ *     responses:
+ *       200: { description: Payments statement fetched }
+ */
+router.get('/payments', adminAuth, adminController.listPaymentsDetailed);
 
 /**
  * @openapi
@@ -1014,6 +1053,33 @@ router.post(
   adminController.reopenAuctionPayment
 );
 
+/**
+ * @openapi
+ * /admin/auctions/{auctionId}/pass-bid:
+ *   post:
+ *     tags: [Admin]
+ *     summary: Pass the device to the next bidder, or restore an expired bidder's window
+ *     description: >-
+ *       State-driven. PAYMENT_PENDING → the current winner forfeits now and the
+ *       device is offered to the next bidder down (or ends PAYMENT_EXPIRED if
+ *       none). PAYMENT_EXPIRED → the lapsed top bidder gets their payment window
+ *       back. Everyone affected is notified.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: auctionId, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Bid passed on or window restored }
+ *       404: { description: Auction not found }
+ *       409: { description: Auction cannot be passed on from its current state }
+ */
+router.post(
+  '/auctions/:auctionId/pass-bid',
+  adminAuth,
+  passBidValidator,
+  validateRequest,
+  adminController.passAuctionBid
+);
+
 /* ---- Orders: the fulfilment queue -------------------------------- */
 
 /**
@@ -1268,6 +1334,123 @@ router.post(
   rejectBiddingKycValidator,
   validateRequest,
   adminController.rejectBiddingKyc
+);
+
+/* ------------------------------------------------------------------ *
+ * NEFT / off-platform settlement (maker-checker)
+ *
+ * When a buyer pays by NEFT/IMPS/bank transfer instead of through the app,
+ * one admin records it and a *different* admin approves it. Approval runs the
+ * same write the sale would have: a PAID Payment, an Order, and the auction
+ * marked SOLD. Settled rows appear on /admin/payments as BANK_IMPS.
+ * ------------------------------------------------------------------ */
+
+/**
+ * @openapi
+ * /admin/neft-settlements:
+ *   post:
+ *     tags: [Admin]
+ *     summary: Record an off-platform (NEFT/IMPS) payment against an auction (maker step)
+ *     description: >-
+ *       Creates a PENDING settlement. A different admin must approve it before
+ *       the auction is marked SOLD. For AUCTION_WIN the buyer and amount come
+ *       from the auction's winner; for BUY_NOW pass the buyer's mobile.
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [auctionId, kind, bankRef]
+ *             properties:
+ *               auctionId: { type: string }
+ *               kind: { type: string, enum: [AUCTION_WIN, BUY_NOW] }
+ *               bankRef: { type: string, example: "HDFC74B363E28243" }
+ *               method: { type: string, enum: [NEFT, IMPS, MANUAL] }
+ *               buyerMobile: { type: string, description: "Required when kind is BUY_NOW" }
+ *     responses:
+ *       201: { description: Settlement recorded, pending approval }
+ *       409: { description: Auction already has an order / live settlement, or is not settleable }
+ *       404: { description: Auction or buyer not found }
+ */
+router.post(
+  '/neft-settlements',
+  adminAuth,
+  recordNeftValidator,
+  validateRequest,
+  adminController.recordNeftSettlement
+);
+
+/**
+ * @openapi
+ * /admin/neft-settlements:
+ *   get:
+ *     tags: [Admin]
+ *     summary: List NEFT settlements (the approval queue)
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: query, name: page, schema: { type: integer, default: 1 } }
+ *       - { in: query, name: limit, schema: { type: integer, default: 20 } }
+ *       - { in: query, name: status, schema: { type: string, enum: [PENDING, APPROVED, REJECTED] } }
+ *     responses:
+ *       200: { description: Settlements fetched }
+ */
+router.get('/neft-settlements', adminAuth, adminController.listNeftSettlements);
+
+/**
+ * @openapi
+ * /admin/neft-settlements/{id}/approve:
+ *   post:
+ *     tags: [Admin]
+ *     summary: Approve a pending NEFT settlement (checker step — must be a different admin)
+ *     description: Marks the auction SOLD with a PAID Payment and an Order. Idempotent and guarded.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Settlement approved, sale completed }
+ *       409: { description: Not pending, recorded by the same admin, or no longer settleable }
+ *       404: { description: Settlement not found }
+ */
+router.post(
+  '/neft-settlements/:id/approve',
+  adminAuth,
+  neftIdParamValidator,
+  validateRequest,
+  adminController.approveNeftSettlement
+);
+
+/**
+ * @openapi
+ * /admin/neft-settlements/{id}/reject:
+ *   post:
+ *     tags: [Admin]
+ *     summary: Reject a pending NEFT settlement (checker step — must be a different admin)
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [reason]
+ *             properties:
+ *               reason: { type: string, example: "Bank reference could not be verified." }
+ *     responses:
+ *       200: { description: Settlement rejected }
+ *       409: { description: Not pending, or recorded by the same admin }
+ *       404: { description: Settlement not found }
+ */
+router.post(
+  '/neft-settlements/:id/reject',
+  adminAuth,
+  neftIdParamValidator,
+  rejectNeftValidator,
+  validateRequest,
+  adminController.rejectNeftSettlement
 );
 
 /* ------------------------------------------------------------------ *
