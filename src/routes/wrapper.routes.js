@@ -1,6 +1,7 @@
 const express = require('express');
 const wrapperController = require('../controllers/wrapper.controller');
 const vendorAuth = require('../middleware/vendorAuth.middleware');
+const payuAuth = require('../middleware/payuAuth.middleware');
 
 const router = express.Router();
 
@@ -275,5 +276,106 @@ router.get('/me', vendorAuth, wrapperController.getMyBalance);
  *       401: { description: Missing or invalid API key }
  */
 router.get('/me/ledger', vendorAuth, wrapperController.getMyLedger);
+
+/**
+ * PayU hosted-checkout wrapper.
+ *
+ * Lets the retail POS open a PayU checkout WITHOUT ever holding the PayU
+ * merchant key or salt — this server signs the request and verifies PayU's
+ * response hash. Nothing about a transaction is stored here; the POS owns the
+ * txnid and reconciles via /payu/verify.
+ *
+ * Authenticated with a single standalone shared secret (the X-Payu-Key header,
+ * PAYU_WRAPPER_KEY) — generated once, NOT tied to any Vendor record. The
+ * /payu/callback route is PayU's surl/furl target and is unauthenticated by
+ * necessity — the reverse hash is what authenticates that payload.
+ */
+
+/**
+ * @openapi
+ * /wrapper/payu/initiate:
+ *   post:
+ *     tags: [Wrapper]
+ *     summary: Create a signed PayU checkout for the POS to open
+ *     description: >
+ *       Returns the form target and signed params (hash included) to POST to
+ *       PayU. Classic PayU is a FORM POST, not a link — submit `params` to
+ *       `paymentUrl`. Pass mode:"html" to get a ready-to-open self-submitting
+ *       page instead. surl/furl are set by this server to its own callback; the
+ *       POS only supplies `returnUrl`, where the browser lands afterwards.
+ *     security: [{ payuKeyAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [txnid, amount, productinfo, firstname, email, returnUrl]
+ *             properties:
+ *               txnid: { type: string, description: "Your unique transaction id. You own it and reconcile against it." }
+ *               amount: { type: number, example: 1499.00 }
+ *               productinfo: { type: string, example: "Invoice INV-20412" }
+ *               firstname: { type: string, example: "Ramesh" }
+ *               email: { type: string, example: "ramesh@example.com" }
+ *               phone: { type: string, example: "9876543210" }
+ *               returnUrl: { type: string, example: "https://pos.example.com/payu/return", description: "Where this server redirects the browser after verifying PayU's response. Carried through PayU in udf1; never stored." }
+ *               udf2: { type: string, description: "Optional caller data (udf1 is reserved for returnUrl)." }
+ *               udf3: { type: string }
+ *               udf4: { type: string }
+ *               udf5: { type: string }
+ *               mode: { type: string, enum: [json, html], default: json, description: "html returns a self-submitting checkout page." }
+ *     responses:
+ *       201: { description: "Checkout created — POST params to paymentUrl (or open the HTML page)" }
+ *       400: { description: Missing/invalid fields or returnUrl }
+ *       401: { description: Missing or invalid PayU wrapper key }
+ *       500: { description: PayU not configured }
+ */
+router.post('/payu/initiate', payuAuth, wrapperController.payuInitiate);
+
+/**
+ * @openapi
+ * /wrapper/payu/callback:
+ *   post:
+ *     tags: [Wrapper]
+ *     summary: PayU surl/furl target — verifies the response and redirects to the POS
+ *     description: >
+ *       PayU POSTs the transaction result here. This server verifies the reverse
+ *       hash (using the salt the POS never sees), then 302-redirects the browser
+ *       to the returnUrl from initiate with ?status=&txnid=&mihpayid= appended.
+ *       status is "tampered" when the hash does not verify. Unauthenticated — the
+ *       reverse hash authenticates the payload. The POS must still confirm via
+ *       /payu/verify; a redirect is never proof of payment.
+ *     responses:
+ *       303: { description: Redirect to the POS returnUrl with the outcome }
+ *       400: { description: No usable returnUrl in the callback }
+ */
+router.post('/payu/callback', wrapperController.payuCallback);
+
+/**
+ * @openapi
+ * /wrapper/payu/verify:
+ *   post:
+ *     tags: [Wrapper]
+ *     summary: Authoritative PayU transaction status for a txnid
+ *     description: >
+ *       Calls PayU's verify_payment server-to-server. This — not the browser
+ *       redirect — is what the POS should trust to mark an invoice paid.
+ *     security: [{ payuKeyAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [txnid]
+ *             properties:
+ *               txnid: { type: string }
+ *     responses:
+ *       200: { description: "Status fetched — check found and status" }
+ *       400: { description: txnid missing }
+ *       401: { description: Missing or invalid PayU wrapper key }
+ *       502: { description: PayU could not be reached }
+ */
+router.post('/payu/verify', payuAuth, wrapperController.payuVerify);
 
 module.exports = router;

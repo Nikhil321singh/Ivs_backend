@@ -78,6 +78,19 @@ module.exports = {
     TOKEN_REVOKED: 'DigiLocker session revoked.',
     REVOKE_FAILED: 'Could not revoke the DigiLocker session.',
     IMEI_CHECKED: 'IMEI verification completed.',
+    PAYU_INITIATED: 'PayU checkout created.',
+    PAYU_STATUS_FETCHED: 'PayU transaction status fetched.',
+  },
+
+  PAYU: {
+    NOT_CONFIGURED: 'PayU is not configured. Contact system administrator.',
+    INVALID_KEY: 'Invalid or missing PayU wrapper key.',
+    INVALID_AMOUNT: 'amount must be a positive number.',
+    MISSING_FIELDS: 'txnid, amount, productinfo, firstname and email are required.',
+    INVALID_RETURN_URL: 'returnUrl must be a valid http(s) URL.',
+    RETURN_HOST_NOT_ALLOWED: 'returnUrl host is not allowed.',
+    MISSING_TXNID: 'txnid is required.',
+    VERIFY_FAILED: 'Could not fetch the transaction status from PayU.',
   },
 
   IVS: {

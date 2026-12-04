@@ -5,6 +5,9 @@ const httpStatus = require('../constants/httpStatus');
 const MESSAGES = require('../constants/messages');
 const provider = require('../services/providers/digiLockerProvider');
 const ivsProvider = require('../services/providers/ivsProvider');
+const payuProvider = require('../services/providers/payuProvider');
+const env = require('../config/env');
+const ApiError = require('../utils/apiError');
 const vendorLicenceService = require('../services/vendorLicence.service');
 const vendorPaymentService = require('../services/vendorPayment.service');
 const ProviderRequestLog = require('../models/ProviderRequestLog.model');
@@ -328,4 +331,208 @@ const getMyLedger = asyncHandler(async (req, res) => {
   return successResponse(res, httpStatus.OK, MESSAGES.VENDOR.LEDGER_FETCHED, data);
 });
 
-module.exports = { initiateSession, accessToken, issuedFiles, downloadXml, revokeToken, checkImei, buyLicences, verifyLicencePurchase, getMyBalance, getMyLedger };
+/* -------------------------------------------------------------------------- *
+ *  PayU hosted-checkout wrapper
+ *
+ *  Lets the retail POS open a PayU checkout WITHOUT ever holding the merchant
+ *  key or salt. Nothing about a transaction is stored here — the POS owns the
+ *  txnid and reconciles via /wrapper/payu/verify. See payuProvider.js for the
+ *  hash sequences; this controller is only the HTTP shape around it.
+ *
+ *  Auth is a single standalone shared secret (X-Payu-Key header), generated
+ *  once and NOT tied to any Vendor record — see payuAuth.middleware.js.
+ *
+ *  Flow:
+ *    1. POS  -> POST /wrapper/payu/initiate  (X-Payu-Key) -> signed form params
+ *    2. POS submits that form; browser lands on PayU and pays
+ *    3. PayU -> POST /wrapper/payu/callback  (surl/furl)  -> we verify the hash
+ *       and 303-redirect the browser to the POS's returnUrl with the outcome
+ *    4. POS  -> POST /wrapper/payu/verify    (X-Payu-Key) -> authoritative status
+ * -------------------------------------------------------------------------- */
+
+// The POS's returnUrl is carried statelessly through PayU in udf1, base64url
+// so PayU's hash and transport never choke on the URL's :/?&= characters. The
+// value round-trips untouched (PayU echoes udf1 back), so no storage is needed.
+const encodeReturnUrl = (url) => Buffer.from(url, 'utf8').toString('base64url');
+const decodeReturnUrl = (encoded) => {
+  try {
+    const url = Buffer.from(String(encoded || ''), 'base64url').toString('utf8');
+    return /^https?:\/\//i.test(url) ? url : null;
+  } catch (error) {
+    return null;
+  }
+};
+
+/**
+ * Validates a POS-supplied returnUrl and enforces the optional host allow-list.
+ * Keeps this server's callback from being turned into an open redirect.
+ */
+const assertReturnUrlAllowed = (returnUrl) => {
+  let parsed;
+  try {
+    parsed = new URL(returnUrl);
+  } catch (error) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYU.INVALID_RETURN_URL);
+  }
+
+  if (!/^https?:$/.test(parsed.protocol)) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYU.INVALID_RETURN_URL);
+  }
+
+  const { returnHosts } = env.payu;
+  if (returnHosts.length && !returnHosts.includes(parsed.hostname.toLowerCase())) {
+    throw new ApiError(httpStatus.FORBIDDEN, MESSAGES.PAYU.RETURN_HOST_NOT_ALLOWED);
+  }
+
+  return parsed;
+};
+
+// Minimal self-submitting form, used when the POS asks for mode:"html" so it
+// can open the response directly in a browser/WebView and be bounced to PayU
+// without rendering the form itself. Values are HTML-escaped because they end
+// up in attributes.
+const escapeHtml = (value) =>
+  String(value).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+const autoSubmitForm = (action, params) => {
+  const inputs = Object.entries(params)
+    .map(([name, value]) => `<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`)
+    .join('\n    ');
+
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>Redirecting to PayU…</title></head>
+<body onload="document.forms[0].submit()">
+  <form method="post" action="${escapeHtml(action)}">
+    ${inputs}
+  </form>
+  <noscript><button type="submit">Continue to PayU</button></noscript>
+</body></html>`;
+};
+
+/**
+ * Builds a signed PayU checkout for the POS. Validates the invoice fields,
+ * reserves udf1 for the POS returnUrl, and points surl/furl back at this
+ * server's callback. Returns the form params by default, or a self-submitting
+ * HTML page when mode:"html" is requested.
+ */
+const payuInitiate = asyncHandler(async (req, res) => {
+  if (!payuProvider.isConfigured()) {
+    throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, MESSAGES.PAYU.NOT_CONFIGURED);
+  }
+
+  const { txnid, amount, productinfo, firstname, email, phone, returnUrl, udf2, udf3, udf4, udf5, mode } = req.body;
+
+  if (!txnid || !productinfo || !firstname || !email) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYU.MISSING_FIELDS);
+  }
+
+  const amountNum = Number(amount);
+  if (!Number.isFinite(amountNum) || amountNum <= 0) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYU.INVALID_AMOUNT);
+  }
+
+  if (!returnUrl) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYU.INVALID_RETURN_URL);
+  }
+  assertReturnUrlAllowed(returnUrl);
+
+  const { action, params } = payuProvider.buildPaymentRequest({
+    txnid,
+    amount: amountNum,
+    productinfo,
+    firstname,
+    email,
+    phone: phone || '',
+    surl: env.payu.callbackUrl,
+    furl: env.payu.callbackUrl,
+    udf1: encodeReturnUrl(returnUrl),
+    udf2: udf2 || '',
+    udf3: udf3 || '',
+    udf4: udf4 || '',
+    udf5: udf5 || '',
+  });
+
+  if (mode === 'html') {
+    return res.type('html').send(autoSubmitForm(action, params));
+  }
+
+  return successResponse(res, httpStatus.CREATED, MESSAGES.WRAPPER.PAYU_INITIATED, {
+    paymentUrl: action,
+    method: 'POST',
+    params,
+  });
+});
+
+/**
+ * PayU's surl/furl target. PayU POSTs the transaction result here (the browser
+ * follows). We verify the reverse hash with the salt the POS never sees, then
+ * 302-redirect the browser to the POS returnUrl carried in udf1, appending a
+ * trusted outcome. The POS must still confirm via /verify — a lost or spoofed
+ * redirect must never be treated as proof of payment.
+ *
+ * Unauthenticated by necessity (PayU presents no API key); the reverse hash IS
+ * the authentication of the payload, and udf1 was signed by PayU, so an attacker
+ * cannot redirect our users to an arbitrary host without a valid hash.
+ */
+const payuCallback = asyncHandler(async (req, res) => {
+  const body = req.body || {};
+  const returnUrl = decodeReturnUrl(body.udf1);
+
+  // No usable returnUrl: there is nowhere to send the browser. Fail closed with
+  // a plain response rather than guessing a destination.
+  if (!returnUrl) {
+    return res.status(httpStatus.BAD_REQUEST).type('html').send('<p>Invalid PayU return.</p>');
+  }
+
+  const verified = payuProvider.verifyResponseHash(body);
+  // PayU's own status ("success"/"failure") only matters once the hash proves
+  // the payload is genuinely from PayU. A failed hash is reported as tampered,
+  // never as a payment outcome.
+  const outcome = verified ? String(body.status || 'failure').toLowerCase() : 'tampered';
+
+  const redirect = new URL(returnUrl);
+  redirect.searchParams.set('status', outcome);
+  if (body.txnid) redirect.searchParams.set('txnid', body.txnid);
+  if (body.mihpayid) redirect.searchParams.set('mihpayid', body.mihpayid);
+
+  // 303, not 302 — PayU POSTs here, and a 303 guarantees the browser re-issues
+  // the redirect to the POS returnUrl as a GET (same reason as the Razorpay
+  // callback; see constants/httpStatus.js).
+  return res.redirect(httpStatus.SEE_OTHER, redirect.toString());
+});
+
+/**
+ * Authoritative status check for the POS. Calls PayU's verify_payment
+ * server-to-server — the source of truth the POS should reconcile against,
+ * independent of whether the browser redirect ever arrived.
+ */
+const payuVerify = asyncHandler(async (req, res) => {
+  if (!payuProvider.isConfigured()) {
+    throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, MESSAGES.PAYU.NOT_CONFIGURED);
+  }
+
+  const { txnid } = req.body;
+  if (!txnid) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYU.MISSING_TXNID);
+  }
+
+  let detail;
+  try {
+    detail = await payuProvider.verifyPayment(txnid);
+  } catch (error) {
+    // eslint-disable-next-line no-console
+    console.error('[Wrapper] PayU verify_payment failed', { txnid, message: error.message });
+    throw new ApiError(httpStatus.BAD_GATEWAY, MESSAGES.PAYU.VERIFY_FAILED);
+  }
+
+  return successResponse(res, httpStatus.OK, MESSAGES.WRAPPER.PAYU_STATUS_FETCHED, {
+    txnid,
+    // null when PayU has no record of this txnid yet (e.g. the POS created the
+    // checkout but the customer never reached PayU).
+    found: !!detail,
+    status: detail ? detail.status : null,
+    transaction: detail,
+  });
+});
+
+module.exports = { initiateSession, accessToken, issuedFiles, downloadXml, revokeToken, checkImei, buyLicences, verifyLicencePurchase, getMyBalance, getMyLedger, payuInitiate, payuCallback, payuVerify };
