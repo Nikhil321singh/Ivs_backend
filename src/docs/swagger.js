@@ -68,6 +68,13 @@ const options = {
           scheme: 'bearer',
           bearerFormat: 'JWT',
         },
+        // Standalone one-time key for the PayU wrapper endpoints — not a Vendor
+        // key, not a user session. See middleware/payuAuth.middleware.js.
+        payuKeyAuth: {
+          type: 'apiKey',
+          in: 'header',
+          name: 'X-Payu-Key',
+        },
       },
       schemas: {
         SuccessResponse: {

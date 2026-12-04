@@ -270,6 +270,49 @@ const env = {
     webviewReturnUrl: (process.env.RAZORPAY_WEBVIEW_RETURN_URL || '').replace(/\/+$/, ''),
   },
 
+  // PayU (classic key+salt hosted checkout), used only by the server-to-server
+  // /wrapper/payu/* endpoints that let our retail POS open a PayU checkout
+  // WITHOUT ever seeing the merchant key or salt. Lazy-validated in
+  // payuProvider.js (same as Razorpay) so the server still boots before these
+  // are provisioned.
+  //
+  // The whole point of the wrapper is that `key` and `salt` never leave this
+  // server: the POS sends invoice details, this server signs the request and
+  // verifies PayU's response hash. Nothing about a transaction is stored here —
+  // the POS owns the txnid and reconciles via /wrapper/payu/verify.
+  payu: {
+    key: process.env.PAYU_MERCHANT_KEY,
+    salt: process.env.PAYU_MERCHANT_SALT,
+    // Standalone shared secret the POS presents (X-Payu-Key header) to reach the
+    // signing endpoints. Generated ONCE and set here — deliberately NOT a Vendor
+    // record: there is no per-caller identity, licence, or database row behind
+    // it, just one key the POS holds and this server compares in constant time.
+    // Unset = the authenticated PayU endpoints refuse every request (fail shut).
+    wrapperKey: process.env.PAYU_WRAPPER_KEY,
+    // Classic hosted-checkout form target. Test and production are different
+    // hosts, so this is driven entirely by PAYU_MODE — a wrong mode pairs a
+    // live key with the test host (or the reverse) and every call 500s with an
+    // opaque PayU error, so we make the choice explicit rather than guess.
+    //   test  -> https://test.payu.in/_payment
+    //   prod  -> https://secure.payu.in/_payment
+    mode: process.env.PAYU_MODE === 'production' ? 'production' : 'test',
+    // Where PayU POSTs the result (surl/furl both point here). Must be publicly
+    // reachable; derived from API_BASE_URL unless overridden. The POS never
+    // sees this — it supplies its own returnUrl, which this endpoint redirects
+    // the browser to once the response hash checks out.
+    callbackUrl: (
+      process.env.PAYU_CALLBACK_URL || `${apiBaseUrl}/api/v1/wrapper/payu/callback`
+    ).replace(/\/+$/, ''),
+    // Optional allow-list of hosts a POS returnUrl may point at, comma-separated
+    // (host only, no scheme/path), mirroring the DigiLocker wrapper. Prevents
+    // this server's callback being turned into an open redirect. Unset = any
+    // host allowed (fine while the only caller is our own trusted POS).
+    returnHosts: (process.env.PAYU_RETURN_HOSTS || '')
+      .split(',')
+      .map((value) => value.trim().toLowerCase())
+      .filter(Boolean),
+  },
+
   // Third-party device-diagnosis provider. Lazy-validated in
   // diagnoseProvider.js. Contract TBD — see services/providers/diagnoseProvider.js.
   diagnose: {
