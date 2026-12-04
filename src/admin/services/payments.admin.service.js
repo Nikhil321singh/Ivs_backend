@@ -255,7 +255,20 @@ const PROJECT = {
   recordId: '$_id',
 };
 
-const listPaymentsDetailed = async ({ page, limit, group = null, status = null, method = null, from = null, to = null } = {}) => {
+// Category filter — narrows the statement to one purpose/feature so the accounts
+// team can pull just bidding GMV, or just IMEI-check spend, etc. Keyed on the
+// normalised row fields (purpose for cash, refType/feature for wallet/credit).
+const PURPOSE_MATCH = {
+  AUCTION: { purpose: PAYMENT_PURPOSE.AUCTION },
+  TOPUP: { purpose: PAYMENT_PURPOSE.TOPUP },
+  PLAN: { purpose: PAYMENT_PURPOSE.PLAN },
+  VENDOR_LICENCE: { kind: 'VENDOR_PAYMENT' },
+  IVS_CHECK: { $or: [{ refType: 'IVS_CHECK' }, { feature: 'IVS_CHECK' }] },
+  DIAGNOSE: { $or: [{ refType: 'DIAGNOSE' }, { feature: 'DIAGNOSE' }] },
+  AUCTION_LISTING: { $or: [{ refType: 'AUCTION_LISTING' }, { feature: 'AUCTION_LISTING' }] },
+};
+
+const listPaymentsDetailed = async ({ page, limit, group = null, status = null, method = null, purpose = null, from = null, to = null } = {}) => {
   const { safePage, safeLimit, skip } = paginate({ page, limit });
   const match = dateMatch(from, to);
 
@@ -388,6 +401,10 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
     normalised.push({ $match: { razorpayPaymentId: { $regex: /^pay_/ } } });
   } else if (method === 'BANK_IMPS') {
     normalised.push({ $match: { razorpayPaymentId: { $ne: null, $not: /^pay_/ } } });
+  }
+  // Category: bidding GMV, IMEI checks, diagnose, listing fees, top-ups, etc.
+  if (purpose && PURPOSE_MATCH[purpose]) {
+    normalised.push({ $match: PURPOSE_MATCH[purpose] });
   }
 
   // Base Payment stage always runs (the aggregate is rooted on it); a WALLET/
