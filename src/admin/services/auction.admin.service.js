@@ -9,8 +9,9 @@ const uploadService = require('../../services/upload.service');
 const settingsService = require('../../services/settings.service');
 const { SETTING_KEYS } = require('../../constants/settings');
 const notificationService = require('../../services/notification.service');
+const auctionCloser = require('../../services/auctionCloser.service');
 const { NOTIFICATION_TYPE } = require('../../constants/notification');
-const { AUCTION_STATUS, CLOSED_STATUSES, SELLER_TYPE } = require('../../constants/auctionEnums');
+const { AUCTION_STATUS, BID_STATUS, CLOSED_STATUSES, SELLER_TYPE } = require('../../constants/auctionEnums');
 const ApiError = require('../../utils/apiError');
 const httpStatus = require('../../constants/httpStatus');
 const MESSAGES = require('../../constants/messages');
@@ -361,6 +362,16 @@ const EDITABLE = [
   'endAt',
 ];
 
+// Statuses an operator can still edit a listing from. Wider than DRAFT — LIVE
+// (bidding open) and BUY_NOW_RESERVED (a buyer mid-checkout) are editable too,
+// on explicit product instruction, so listings can be corrected after bids
+// exist. Mirrors EDITABLE_STATUSES in the seller-facing auction.service.
+const EDITABLE_STATUSES = [
+  AUCTION_STATUS.DRAFT,
+  AUCTION_STATUS.LIVE,
+  AUCTION_STATUS.BUY_NOW_RESERVED,
+];
+
 /**
  * Uploads device photos onto a Grest draft.
  *
@@ -373,7 +384,7 @@ const addPhotos = async (auctionId, files) => {
   const auction = await Auction.findById(auctionId);
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
-  if (auction.status !== AUCTION_STATUS.DRAFT) {
+  if (!EDITABLE_STATUSES.includes(auction.status)) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_EDITABLE);
   }
   if (!files || files.length === 0) {
@@ -418,7 +429,7 @@ const getPresignedUrl = async (auctionId, { filename, contentType }) => {
   const auction = await Auction.findById(auctionId);
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
-  if (auction.status !== AUCTION_STATUS.DRAFT) {
+  if (!EDITABLE_STATUSES.includes(auction.status)) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_EDITABLE);
   }
 
@@ -455,7 +466,7 @@ const confirmS3Photo = async (auctionId, { s3Key, filename, contentType, size })
   const auction = await Auction.findById(auctionId);
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
-  if (auction.status !== AUCTION_STATUS.DRAFT) {
+  if (!EDITABLE_STATUSES.includes(auction.status)) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_EDITABLE);
   }
 
@@ -493,7 +504,7 @@ const removePhoto = async (auctionId, photoId) => {
   const auction = await Auction.findById(auctionId);
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
-  if (auction.status !== AUCTION_STATUS.DRAFT) {
+  if (!EDITABLE_STATUSES.includes(auction.status)) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_EDITABLE);
   }
 
@@ -520,7 +531,7 @@ const updateListing = async (auctionId, payload) => {
   const auction = await Auction.findById(auctionId);
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
-  if (auction.status !== AUCTION_STATUS.DRAFT) {
+  if (!EDITABLE_STATUSES.includes(auction.status)) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_EDITABLE);
   }
 
@@ -673,6 +684,163 @@ const reopenPayment = async (auctionId, adminId) => {
   return auctionService.decorate(updated, {});
 };
 
+/**
+ * Move a stalled auction on, picking the action from its state:
+ *
+ *  - PAYMENT_PENDING: the current winner forfeits now and the device is offered
+ *    to the next bidder down (or ends PAYMENT_EXPIRED if none). Reuses the
+ *    closer's passOfferDown so the next-bidder pricing, notifications and expiry
+ *    fallback are identical to the automatic cascade — we only force the window
+ *    to lapse so it will act immediately instead of waiting for the sweeper.
+ *
+ *  - PAYMENT_EXPIRED: the lapsed top bidder gets their window back (status back
+ *    to PAYMENT_PENDING, winner restored from the cached top of book, top bid
+ *    EXPIRED → WON). Only the clean single-holder shape — the cached top bid is
+ *    the one that expired — since a multi-bidder cascade needs each lower bid
+ *    reasoned about.
+ */
+const notifySafely = async (userId, { title, body, auctionId, dueAt }) => {
+  if (!userId) return;
+  try {
+    await notificationService.notifyUser(userId, {
+      title,
+      body,
+      type: NOTIFICATION_TYPE.AUCTION,
+      data: { auctionId: String(auctionId), ...(dueAt ? { paymentDueAt: dueAt.toISOString() } : {}) },
+    });
+  } catch (err) {
+    console.error('[Auction] notification failed', String(userId), err.message);
+  }
+};
+
+const passOrReopen = async (auctionId, adminId, { bidderId = null } = {}) => {
+  const auction = await Auction.findById(auctionId).lean();
+  if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
+
+  const now = new Date();
+
+  if (auction.status === AUCTION_STATUS.PAYMENT_PENDING) {
+    if (!auction.winnerId) {
+      throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NO_PENDING_WINNER);
+    }
+
+    const windowHours = await settingsService.get(SETTING_KEYS.AUCTION_PAYMENT_WINDOW_HOURS);
+
+    // Explicit target: the admin picked exactly who to award it to. The chosen
+    // bidder pays THEIR OWN highest bid, same rule as the automatic cascade.
+    if (bidderId) {
+      if (String(bidderId) === String(auction.winnerId)) {
+        throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.ALREADY_WINNER);
+      }
+      const chosen = await Bid.findOne({ auctionId: auction._id, bidderId })
+        .sort({ amountPaise: -1, createdAt: 1 })
+        .lean();
+      if (!chosen) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.BIDDER_NO_BID);
+
+      const dueAt = new Date(now.getTime() + windowHours * 60 * 60 * 1000);
+      const failedBidderId = auction.winnerId;
+      const claimed = await Auction.findOneAndUpdate(
+        { _id: auction._id, status: AUCTION_STATUS.PAYMENT_PENDING, winnerId: auction.winnerId },
+        {
+          $set: {
+            winnerId: chosen.bidderId,
+            winningBidId: chosen._id,
+            salePricePaise: chosen.amountPaise,
+            paymentDueAt: dueAt,
+          },
+          $addToSet: { passedBidderIds: failedBidderId },
+        },
+        { new: true }
+      );
+      if (!claimed) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CANNOT_PASS);
+
+      if (auction.winningBidId) {
+        await Bid.updateOne({ _id: auction.winningBidId }, { status: BID_STATUS.EXPIRED });
+      }
+      await Bid.updateOne({ _id: chosen._id }, { status: BID_STATUS.WON });
+
+      const rupees = '₹' + (chosen.amountPaise / 100).toLocaleString('en-IN');
+      const label = `${claimed.device?.brand || ''} ${claimed.device?.model || ''}`.trim() || 'the device';
+      await Promise.all([
+        notifySafely(failedBidderId, { title: 'Payment window closed', body: `${label} has been offered to another bidder.`, auctionId: claimed._id }),
+        notifySafely(chosen.bidderId, { title: 'The device is yours if you want it', body: `${label} is offered to you at your bid of ${rupees}. Pay within ${windowHours} hours to claim it.`, auctionId: claimed._id, dueAt }),
+        notifySafely(claimed.sellerId, { title: 'Buyer changed', body: `${label} has been offered to a different bidder at ${rupees}.`, auctionId: claimed._id }),
+      ]);
+
+      console.warn('[Auction] bid awarded to chosen bidder by admin', String(auctionId), '->', String(chosen.bidderId), 'by', String(adminId));
+      return { auction: auctionService.decorate(claimed, {}), action: 'AWARDED' };
+    }
+
+    const secondChance = await settingsService.get(SETTING_KEYS.AUCTION_SECOND_CHANCE_ENABLED);
+
+    // Force this holder's window to lapse so passOfferDown's own guard fires.
+    await Auction.updateOne(
+      { _id: auction._id, status: AUCTION_STATUS.PAYMENT_PENDING, winnerId: auction.winnerId },
+      { $set: { paymentDueAt: now } }
+    );
+    const fresh = await Auction.findById(auction._id).lean();
+    const result = await auctionCloser.passOfferDown(fresh, {
+      now,
+      windowHours,
+      secondChance: secondChance === true,
+    });
+    if (!result) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CANNOT_PASS);
+
+    console.warn('[Auction] bid passed down by admin', String(auctionId), 'by', String(adminId));
+    const action =
+      result.status === AUCTION_STATUS.PAYMENT_EXPIRED ? 'ENDED_EXPIRED' : 'PASSED_DOWN';
+    return { auction: auctionService.decorate(result, {}), action };
+  }
+
+  if (auction.status === AUCTION_STATUS.PAYMENT_EXPIRED) {
+    if (!auction.currentBidId) {
+      throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CANNOT_PASS);
+    }
+    const top = await Bid.findById(auction.currentBidId).lean();
+    if (!top || top.status !== BID_STATUS.EXPIRED) {
+      throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CANNOT_PASS);
+    }
+
+    const windowHours = await settingsService.get(SETTING_KEYS.AUCTION_PAYMENT_WINDOW_HOURS);
+    const dueAt = new Date(now.getTime() + windowHours * 60 * 60 * 1000);
+
+    const claimed = await Auction.findOneAndUpdate(
+      { _id: auction._id, status: AUCTION_STATUS.PAYMENT_EXPIRED },
+      {
+        $set: {
+          status: AUCTION_STATUS.PAYMENT_PENDING,
+          winnerId: auction.currentBidderId,
+          winningBidId: auction.currentBidId,
+          salePricePaise: auction.currentBidPaise,
+          paymentDueAt: dueAt,
+        },
+        $pull: { passedBidderIds: auction.currentBidderId },
+      },
+      { new: true }
+    );
+    if (!claimed) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CANNOT_PASS);
+
+    await Bid.updateOne({ _id: auction.currentBidId }, { status: BID_STATUS.WON });
+
+    const label = `${claimed.device?.brand || ''} ${claimed.device?.model || ''}`.trim() || 'your device';
+    try {
+      await notificationService.notifyUser(claimed.winnerId, {
+        title: 'You can still pay for this device',
+        body: `Your payment window for ${label} has been reopened. Pay within ${windowHours} hours to claim it.`,
+        type: NOTIFICATION_TYPE.AUCTION,
+        data: { auctionId: String(claimed._id), paymentDueAt: dueAt.toISOString() },
+      });
+    } catch (err) {
+      console.error('[Auction] pass-or-reopen notification failed', String(claimed.winnerId), err.message);
+    }
+
+    console.warn('[Auction] expired bidder restored by admin', String(auctionId), 'by', String(adminId));
+    return { auction: auctionService.decorate(claimed, {}), action: 'WIN_RESTORED' };
+  }
+
+  throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CANNOT_PASS);
+};
+
 /** Dashboard counters for the auctions tab. */
 const getStats = async () => {
   const now = new Date();
@@ -712,6 +880,7 @@ module.exports = {
   publishListing,
   relist,
   reopenPayment,
+  passOrReopen,
   listAuctions,
   getAuction,
   getBids,
