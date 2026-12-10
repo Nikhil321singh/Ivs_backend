@@ -661,7 +661,6 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
  * than a post-filter — an expired auction the sweeper has not reached yet must
  * never appear as biddable.
  */
-const BROWSE_PAGE_SIZE = 100;
 
 const browse = async (filters = {}, viewerId = null) => {
   const {
