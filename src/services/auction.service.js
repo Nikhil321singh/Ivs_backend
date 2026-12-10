@@ -679,7 +679,12 @@ const browse = async (filters = {}, viewerId = null) => {
 
   // Page size is fixed server-side: any `limit` the client sends is ignored.
   const safePage = Math.max(1, parseInt(page, 10) || 1);
-  const safeLimit = BROWSE_PAGE_SIZE;
+  // The live-auction board is small and meant to be shown whole, so this
+  // endpoint returns the full live set in one page rather than honouring the
+  // client's page size — partner-web and the app both want every live device.
+  // shortcut: hard-capped at 200 to bound the payload; move to real paging if
+  // the number of simultaneously-live auctions can ever exceed that.
+  const safeLimit = 200;
   const skip = (safePage - 1) * safeLimit;
   const now = new Date();
 
