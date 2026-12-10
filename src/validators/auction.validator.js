@@ -140,7 +140,8 @@ const browseAuctionsValidator = [
     .isIn(Object.values(AUCTION_SORT))
     .withMessage(`sort must be one of: ${Object.values(AUCTION_SORT).join(', ')}.`),
   query('page').optional().isInt({ min: 1 }).toInt(),
-  query('limit').optional().isInt({ min: 1, max: 50 }).toInt(),
+  // Accepted for backward compatibility but ignored: page size is fixed at 100.
+  query('limit').optional().isInt({ min: 1 }).toInt(),
 ];
 
 const myListingsValidator = [
