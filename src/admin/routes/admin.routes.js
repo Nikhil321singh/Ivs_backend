@@ -1029,6 +1029,34 @@ router.post(
 
 /**
  * @openapi
+ * /admin/auctions/{auctionId}/rebid:
+ *   post:
+ *     tags: [Admin]
+ *     summary: Re-bid — archive this round's bidders and move the listing back to draft
+ *     description: >-
+ *       For an unsold auction (ENDED_NO_BIDS, PAYMENT_EXPIRED or CANCELLED):
+ *       snapshots the current round's bids into the auction's bidRounds history,
+ *       deletes the live bids, and sends the SAME listing back to DRAFT so it can
+ *       be edited and re-published for a fresh round. Refuses if any order or
+ *       payment is attached. Previous bidders are preserved, not discarded.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - { in: path, name: auctionId, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: Moved to draft; previous round archived }
+ *       404: { description: Auction not found }
+ *       409: { description: Not re-biddable from its current state, or money is attached }
+ */
+router.post(
+  '/auctions/:auctionId/rebid',
+  adminAuth,
+  adminAuctionIdParamValidator,
+  validateRequest,
+  adminController.rebidAuction
+);
+
+/**
+ * @openapi
  * /admin/auctions/{auctionId}/reopen-payment:
  *   post:
  *     tags: [Admin]
