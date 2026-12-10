@@ -221,6 +221,33 @@ const auctionSchema = new Schema(
     paymentId: { type: Schema.Types.ObjectId, ref: 'Payment', default: null },
     soldAt: { type: Date, default: null },
 
+    // Past bidding rounds, archived when an unsold auction is sent back to DRAFT
+    // for a re-bid (admin "Rebid"). Newest round pushed last. These are bid
+    // SNAPSHOTS, not live Bid refs, so the Bid collection is cleared for the
+    // fresh round while the old bidders stay on record here. Absent on docs that
+    // never re-bid — read as `auction.bidRounds || []`.
+    bidRounds: {
+      type: [
+        {
+          _id: false,
+          closedAt: { type: Date, default: null },
+          outcome: { type: String, default: null }, // status it closed in
+          winnerId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+          salePricePaise: { type: Number, default: null },
+          bids: [
+            {
+              _id: false,
+              bidderId: { type: Schema.Types.ObjectId, ref: 'User' },
+              amountPaise: Number,
+              status: String,
+              createdAt: Date,
+            },
+          ],
+        },
+      ],
+      default: [],
+    },
+
     // What the seller was charged to publish, and the ledger row proving it.
     // Stored because the price is operator-editable: without it, a listing
     // history would re-price old listings at today's rate.
