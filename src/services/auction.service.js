@@ -661,6 +661,8 @@ const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$
  * than a post-filter — an expired auction the sweeper has not reached yet must
  * never appear as biddable.
  */
+const BROWSE_PAGE_SIZE = 100;
+
 const browse = async (filters = {}, viewerId = null) => {
   const {
     brand,
@@ -673,16 +675,12 @@ const browse = async (filters = {}, viewerId = null) => {
     search,
     sort = AUCTION_SORT.ENDING_SOON,
     page = 1,
-    limit,
   } = filters;
 
-  // No `limit` from the client means "return every live auction" — no
-  // pagination. An explicit limit still paginates, capped at 500.
-  const parsedLimit = parseInt(limit, 10);
-  const paginate = Number.isFinite(parsedLimit) && parsedLimit > 0;
-  const safePage = paginate ? Math.max(1, parseInt(page, 10) || 1) : 1;
-  const safeLimit = paginate ? Math.min(500, parsedLimit) : null;
-  const skip = paginate ? (safePage - 1) * safeLimit : 0;
+  // Page size is fixed server-side: any `limit` the client sends is ignored.
+  const safePage = Math.max(1, parseInt(page, 10) || 1);
+  const safeLimit = BROWSE_PAGE_SIZE;
+  const skip = (safePage - 1) * safeLimit;
   const now = new Date();
 
   const query = {
@@ -730,11 +728,13 @@ const browse = async (filters = {}, viewerId = null) => {
     }
   }
 
-  let finder = Auction.find(query).sort(SORTS[sort] || SORTS[AUCTION_SORT.ENDING_SOON]);
-  if (paginate) finder = finder.skip(skip).limit(safeLimit);
-
   const [rows, total] = await Promise.all([
-    finder.populate('sellerId', 'name').lean(),
+    Auction.find(query)
+      .sort(SORTS[sort] || SORTS[AUCTION_SORT.ENDING_SOON])
+      .skip(skip)
+      .limit(safeLimit)
+      .populate('sellerId', 'name')
+      .lean(),
     Auction.countDocuments(query),
   ]);
 
@@ -743,9 +743,9 @@ const browse = async (filters = {}, viewerId = null) => {
     serverTime: now,
     pagination: {
       page: safePage,
-      limit: paginate ? safeLimit : total,
+      limit: safeLimit,
       total,
-      pages: paginate ? Math.ceil(total / safeLimit) || 1 : 1,
+      pages: Math.ceil(total / safeLimit) || 1,
     },
   };
 };

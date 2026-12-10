@@ -141,11 +141,11 @@ router.get('/my/bids', authenticate, myBidsValidator, validateRequest, auctionCo
  *       - in: query
  *         name: page
  *         schema: { type: integer, minimum: 1 }
- *         description: Only used together with `limit`.
+ *         description: Page number. Each page holds 100 auctions.
  *       - in: query
  *         name: limit
- *         schema: { type: integer, minimum: 1, maximum: 500 }
- *         description: Omit to return every live auction in one response. Pass it to paginate.
+ *         schema: { type: integer, minimum: 1 }
+ *         description: Ignored. The page size is fixed at 100 by the server.
  *     responses:
  *       200: { description: Auctions fetched successfully }
  *   post:
