@@ -2,7 +2,7 @@
    Requires: that backend running, admin@grest.in seeded, states seeded.
    Run: node scripts/_e2e-rebid.js */
 const assert = require('assert');
-const BASE = 'http://localhost:9100/api/v1/admin';
+const BASE = `${process.env.ADMIN_BASE || 'http://localhost:9100'}/api/v1/admin`;
 
 const j = async (res) => ({ status: res.status, body: await res.json().catch(() => ({})) });
 
