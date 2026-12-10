@@ -140,7 +140,8 @@ const browseAuctionsValidator = [
     .isIn(Object.values(AUCTION_SORT))
     .withMessage(`sort must be one of: ${Object.values(AUCTION_SORT).join(', ')}.`),
   query('page').optional().isInt({ min: 1 }).toInt(),
-  query('limit').optional().isInt({ min: 1, max: 50 }).toInt(),
+  // Omit `limit` to get every live auction; pass it to paginate.
+  query('limit').optional().isInt({ min: 1, max: 500 }).toInt(),
 ];
 
 const myListingsValidator = [

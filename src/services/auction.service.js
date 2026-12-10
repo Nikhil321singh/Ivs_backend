@@ -673,12 +673,16 @@ const browse = async (filters = {}, viewerId = null) => {
     search,
     sort = AUCTION_SORT.ENDING_SOON,
     page = 1,
-    limit = 20,
+    limit,
   } = filters;
 
-  const safePage = Math.max(1, parseInt(page, 10) || 1);
-  const safeLimit = Math.min(50, Math.max(1, parseInt(limit, 10) || 20));
-  const skip = (safePage - 1) * safeLimit;
+  // No `limit` from the client means "return every live auction" — no
+  // pagination. An explicit limit still paginates, capped at 500.
+  const parsedLimit = parseInt(limit, 10);
+  const paginate = Number.isFinite(parsedLimit) && parsedLimit > 0;
+  const safePage = paginate ? Math.max(1, parseInt(page, 10) || 1) : 1;
+  const safeLimit = paginate ? Math.min(500, parsedLimit) : null;
+  const skip = paginate ? (safePage - 1) * safeLimit : 0;
   const now = new Date();
 
   const query = {
@@ -726,13 +730,11 @@ const browse = async (filters = {}, viewerId = null) => {
     }
   }
 
+  let finder = Auction.find(query).sort(SORTS[sort] || SORTS[AUCTION_SORT.ENDING_SOON]);
+  if (paginate) finder = finder.skip(skip).limit(safeLimit);
+
   const [rows, total] = await Promise.all([
-    Auction.find(query)
-      .sort(SORTS[sort] || SORTS[AUCTION_SORT.ENDING_SOON])
-      .skip(skip)
-      .limit(safeLimit)
-      .populate('sellerId', 'name')
-      .lean(),
+    finder.populate('sellerId', 'name').lean(),
     Auction.countDocuments(query),
   ]);
 
@@ -741,9 +743,9 @@ const browse = async (filters = {}, viewerId = null) => {
     serverTime: now,
     pagination: {
       page: safePage,
-      limit: safeLimit,
+      limit: paginate ? safeLimit : total,
       total,
-      pages: Math.ceil(total / safeLimit) || 1,
+      pages: paginate ? Math.ceil(total / safeLimit) || 1 : 1,
     },
   };
 };

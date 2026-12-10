@@ -138,6 +138,14 @@ router.get('/my/bids', authenticate, myBidsValidator, validateRequest, auctionCo
  *       - in: query
  *         name: sort
  *         schema: { type: string, enum: [ENDING_SOON, NEWEST, PRICE_LOW, PRICE_HIGH, MOST_BIDS] }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, minimum: 1 }
+ *         description: Only used together with `limit`.
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1, maximum: 500 }
+ *         description: Omit to return every live auction in one response. Pass it to paginate.
  *     responses:
  *       200: { description: Auctions fetched successfully }
  *   post:
