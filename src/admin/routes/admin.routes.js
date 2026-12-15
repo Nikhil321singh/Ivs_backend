@@ -978,6 +978,29 @@ router.post(
 
 /**
  * @openapi
+ * /admin/auctions/{auctionId}:
+ *   delete:
+ *     tags: [Admin]
+ *     summary: Delete a draft listing
+ *     description: >
+ *       Drafts only. Deletes the listing and its stored photo objects. A
+ *       published listing is taken down instead (409 here).
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Draft deleted }
+ *       404: { description: Listing not found (or already deleted) }
+ *       409: { description: Not a draft }
+ */
+router.delete(
+  '/auctions/:auctionId',
+  adminAuth,
+  adminAuctionIdParamValidator,
+  validateRequest,
+  adminController.deleteDraftListing
+);
+
+/**
+ * @openapi
  * /admin/auctions/{auctionId}/photos/{photoId}:
  *   delete:
  *     tags: [Admin]

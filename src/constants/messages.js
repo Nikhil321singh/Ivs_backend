@@ -169,6 +169,8 @@ module.exports = {
     NOT_YOURS: 'This auction belongs to another seller.',
     NOT_EDITABLE: 'A published auction cannot be edited. Cancel it and create a new listing.',
     NOT_DRAFT: 'Only a draft auction can be published.',
+    DRAFT_DELETED: 'Draft deleted.',
+    ONLY_DRAFT_DELETABLE: 'Only a draft can be deleted. Take a published listing down instead.',
     ALREADY_CLOSED: 'This auction has already ended.',
     NOT_LIVE: 'This auction is not accepting bids.',
     PHOTO_REQUIRED: 'Add at least one device photo before publishing.',

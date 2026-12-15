@@ -526,6 +526,42 @@ const removePhoto = async (auctionId, photoId) => {
   return auctionService.decorate(auction, { viewerId: auction.sellerId });
 };
 
+/**
+ * Deletes a draft listing, and the stored photo objects behind it.
+ *
+ * Drafts only. A published listing is live in the app and may carry bids,
+ * payments and orders, so it is taken down (cancelled), never deleted.
+ *
+ * The delete is conditional on the status still being DRAFT, in one atomic
+ * step, so a draft being published at the same moment is either published or
+ * deleted — never deleted out from under a live auction.
+ */
+const deleteDraft = async (auctionId, adminId) => {
+  const deleted = await Auction.findOneAndDelete({ _id: auctionId, status: AUCTION_STATUS.DRAFT });
+
+  if (!deleted) {
+    const existing = await Auction.exists({ _id: auctionId });
+    if (!existing) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
+    throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.ONLY_DRAFT_DELETABLE);
+  }
+
+  // Best-effort, as in removePhoto: the draft is already gone, so a storage
+  // hiccup must not fail the request. Worst case an object is orphaned.
+  await Promise.all(
+    (deleted.photos || [])
+      .filter((p) => p.publicId)
+      .map((p) =>
+        uploadService.deleteProfileImage(p.publicId).catch((err) => {
+          console.error('[Auction] failed to delete photo object', p.publicId, err.message);
+        })
+      )
+  );
+
+  console.log('[Auction] draft deleted', String(deleted._id), 'by admin', String(adminId));
+
+  return { id: String(deleted._id) };
+};
+
 /** Edits a draft. Published terms stay frozen, exactly as for a vendor. */
 const updateListing = async (auctionId, payload) => {
   const auction = await Auction.findById(auctionId);
@@ -868,6 +904,7 @@ const getStats = async () => {
 };
 
 module.exports = {
+  deleteDraft,
   getPlatformSeller,
   lookupImei,
   toDiagnosisReport,
