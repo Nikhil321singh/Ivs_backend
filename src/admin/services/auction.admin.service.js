@@ -1,6 +1,8 @@
 const crypto = require('crypto');
 const Auction = require('../../models/Auction.model');
 const Bid = require('../../models/Bid.model');
+const Order = require('../../models/Order.model');
+const Payment = require('../../models/Payment.model');
 const User = require('../../models/User.model');
 const auctionService = require('../../services/auction.service');
 const bidService = require('../../services/bid.service');
@@ -86,6 +88,15 @@ const getAuction = async (auctionId) => {
     .limit(20)
     .populate('bidderId', 'name mobile companyName')
     .lean();
+
+  // Name the archived bidders in each past round (no-op when there are none) so
+  // the detail page can show who took part in earlier re-bid rounds.
+  if (auction.bidRounds?.length) {
+    await Auction.populate(auction, {
+      path: 'bidRounds.bids.bidderId',
+      select: 'name mobile companyName',
+    });
+  }
 
   return { auction, recentBids, serverTime: new Date() };
 };
@@ -867,6 +878,102 @@ const getStats = async () => {
   };
 };
 
+/**
+ * "Rebid" — send an unsold auction back to DRAFT so it can be re-published for a
+ * fresh round WITHOUT losing the bidders who already took part. The current
+ * round's bids are snapshotted into `bidRounds` (array-in-array) and the live
+ * Bid docs are then deleted, so the new round starts from a clean book while the
+ * old bidders stay on record. A later close archives the next round the same way.
+ *
+ * Only for rounds that ended without a completed sale — ENDED_NO_BIDS,
+ * PAYMENT_EXPIRED or CANCELLED — and only while no money is attached, so a paid
+ * round is never silently discarded. Unlike relist(), this reuses the SAME
+ * auction document rather than cloning.
+ */
+const REBIDDABLE = [
+  AUCTION_STATUS.ENDED_NO_BIDS,
+  AUCTION_STATUS.PAYMENT_EXPIRED,
+  AUCTION_STATUS.CANCELLED,
+];
+
+const rebid = async (auctionId, adminId) => {
+  const source = await Auction.findById(auctionId);
+  if (!source) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
+
+  if (!REBIDDABLE.includes(source.status)) {
+    throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_REBIDDABLE, [
+      { field: 'status', message: `An auction that is ${source.status} cannot be re-bid.` },
+    ]);
+  }
+
+  // Never discard a round that took money. soldAt/paymentId should already be
+  // unset in these states, but any Order or Payment row is a hard stop.
+  const [orders, payments] = await Promise.all([
+    Order.countDocuments({ auctionId: source._id }),
+    Payment.countDocuments({ auctionId: source._id }),
+  ]);
+  if (source.soldAt || source.paymentId || orders > 0 || payments > 0) {
+    throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.REBID_HAS_PAYMENTS);
+  }
+
+  const now = new Date();
+  const bids = await Bid.find({ auctionId: source._id }).sort({ createdAt: -1 }).lean();
+  const round = {
+    closedAt: source.closedAt || now,
+    outcome: source.status,
+    winnerId: source.winnerId || null,
+    salePricePaise: source.salePricePaise ?? null,
+    bids: bids.map((b) => ({
+      bidderId: b.bidderId,
+      amountPaise: b.amountPaise,
+      status: b.status,
+      createdAt: b.createdAt,
+    })),
+  };
+
+  // Atomic flip, gated on the status we read — refuses if it changed under us.
+  // Cache/won fields are reset to their fresh-draft null values (not unset) so a
+  // decorated draft never carries undefined bid data.
+  const updated = await Auction.findOneAndUpdate(
+    { _id: source._id, status: source.status },
+    {
+      $push: { bidRounds: round },
+      $set: {
+        status: AUCTION_STATUS.DRAFT,
+        bidCount: 0,
+        passedBidderIds: [],
+        buyNowReservation: false,
+        winnerId: null,
+        winningBidId: null,
+        salePricePaise: null,
+        closedAt: null,
+        paymentDueAt: null,
+        soldAt: null,
+        paymentId: null,
+        currentBidId: null,
+        currentBidderId: null,
+        currentBidPaise: null,
+      },
+    },
+    { new: true }
+  );
+  if (!updated) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_REBIDDABLE);
+
+  // The live bids are now archived in bidRounds; clear them for the new round.
+  await Bid.deleteMany({ auctionId: source._id });
+
+  console.warn(
+    '[Auction] rebid -> draft',
+    String(source._id),
+    'archived',
+    bids.length,
+    'bid(s) by admin',
+    String(adminId)
+  );
+
+  return auctionService.decorate(updated, {});
+};
+
 module.exports = {
   getPlatformSeller,
   lookupImei,
@@ -879,6 +986,7 @@ module.exports = {
   updateListing,
   publishListing,
   relist,
+  rebid,
   reopenPayment,
   passOrReopen,
   listAuctions,

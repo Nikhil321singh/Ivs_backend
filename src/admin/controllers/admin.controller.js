@@ -367,6 +367,12 @@ const relistAuction = asyncHandler(async (req, res) => {
   successResponse(res, httpStatus.CREATED, MESSAGES.AUCTION.RELISTED, { auction });
 });
 
+const rebidAuction = asyncHandler(async (req, res) => {
+  const auction = await auctionAdminService.rebid(req.params.auctionId, req.admin._id);
+
+  successResponse(res, httpStatus.OK, MESSAGES.AUCTION.REBID, { auction });
+});
+
 const reopenAuctionPayment = asyncHandler(async (req, res) => {
   const auction = await auctionAdminService.reopenPayment(req.params.auctionId, req.admin._id);
 
@@ -558,6 +564,7 @@ module.exports = {
   updateListing,
   publishListing,
   relistAuction,
+  rebidAuction,
   reopenAuctionPayment,
   passAuctionBid,
   listOrders,
