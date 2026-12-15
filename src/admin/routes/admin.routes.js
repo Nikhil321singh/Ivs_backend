@@ -747,6 +747,23 @@ router.get('/auctions', adminAuth, adminController.listAuctions);
 
 /**
  * @openapi
+ * /admin/auctions/reserved-buy-now:
+ *   get:
+ *     tags: [Admin]
+ *     summary: Devices currently reserved by a Buy Now click
+ *     description: >
+ *       Every BUY_NOW_RESERVED listing with its buyer, the order the click
+ *       created (shipping address), the open Razorpay checkout and any NEFT
+ *       settlement recorded against it. A reservation held for a pending NEFT
+ *       settlement has no paymentDueAt and heldForNeft true.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Reserved Buy Now devices }
+ */
+router.get('/auctions/reserved-buy-now', adminAuth, adminController.listReservedBuyNow);
+
+/**
+ * @openapi
  * /admin/auctions:
  *   post:
  *     tags: [Admin]
@@ -974,6 +991,32 @@ router.post(
   confirmS3PhotoValidator,
   validateRequest,
   adminController.confirmS3Photo
+);
+
+/**
+ * @openapi
+ * /admin/auctions/{auctionId}:
+ *   delete:
+ *     tags: [Admin]
+ *     summary: Delete a listing that is not sold and not in play
+ *     description: >
+ *       Allowed for DRAFT, SCHEDULED, ENDED_NO_BIDS, PAYMENT_EXPIRED and
+ *       CANCELLED. Refused (409) for SOLD, LIVE, BUY_NOW_RESERVED and
+ *       PAYMENT_PENDING, and for any listing with a PAID payment or a paid
+ *       order. Deletes the listing, its bids, its unpaid orders and its stored
+ *       photo objects; payment records are kept.
+ *     security: [{ bearerAuth: [] }]
+ *     responses:
+ *       200: { description: Listing deleted }
+ *       404: { description: Listing not found (or already deleted) }
+ *       409: { description: Sold, in play, or has a completed payment }
+ */
+router.delete(
+  '/auctions/:auctionId',
+  adminAuth,
+  adminAuctionIdParamValidator,
+  validateRequest,
+  adminController.deleteListing
 );
 
 /**

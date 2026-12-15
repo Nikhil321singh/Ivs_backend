@@ -169,6 +169,10 @@ module.exports = {
     NOT_YOURS: 'This auction belongs to another seller.',
     NOT_EDITABLE: 'A published auction cannot be edited. Cancel it and create a new listing.',
     NOT_DRAFT: 'Only a draft auction can be published.',
+    LISTING_DELETED: 'Listing deleted.',
+    NOT_DELETABLE:
+      'This listing cannot be deleted: it is sold, open for bidding, or a buyer is paying for it right now.',
+    HAS_PAYMENT: 'This listing has a completed payment and cannot be deleted.',
     ALREADY_CLOSED: 'This auction has already ended.',
     NOT_LIVE: 'This auction is not accepting bids.',
     PHOTO_REQUIRED: 'Add at least one device photo before publishing.',
@@ -316,6 +320,8 @@ module.exports = {
     NEFT_NOT_SETTLEABLE: 'This auction is not in a state that can be settled off-platform.',
     NEFT_BUYER_NOT_FOUND: 'No user found with that mobile number.',
     NEFT_NO_AMOUNT: 'This auction has no settlement amount.',
+    NEFT_BUYER_REQUIRED: 'buyerMobile is required for a BUY_NOW settlement.',
+    RESERVED_BUY_NOW_FETCHED: 'Reserved Buy Now devices fetched successfully.',
   },
   BIDDING_KYC: {
     SUBMITTED: 'Bidding KYC application submitted successfully.',

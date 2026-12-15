@@ -138,6 +138,14 @@ router.get('/my/bids', authenticate, myBidsValidator, validateRequest, auctionCo
  *       - in: query
  *         name: sort
  *         schema: { type: string, enum: [ENDING_SOON, NEWEST, PRICE_LOW, PRICE_HIGH, MOST_BIDS] }
+ *       - in: query
+ *         name: page
+ *         schema: { type: integer, minimum: 1 }
+ *         description: Page number. Each page holds 100 auctions.
+ *       - in: query
+ *         name: limit
+ *         schema: { type: integer, minimum: 1 }
+ *         description: Ignored. The page size is fixed at 100 by the server.
  *     responses:
  *       200: { description: Auctions fetched successfully }
  *   post:

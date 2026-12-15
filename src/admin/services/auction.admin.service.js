@@ -1,8 +1,11 @@
 const crypto = require('crypto');
 const Auction = require('../../models/Auction.model');
 const Bid = require('../../models/Bid.model');
-const Order = require('../../models/Order.model');
 const Payment = require('../../models/Payment.model');
+const Order = require('../../models/Order.model');
+const NeftSettlement = require('../../models/NeftSettlement.model');
+const { NEFT_SETTLEMENT_STATUS } = require('../../models/NeftSettlement.model');
+const { PAYMENT_PURPOSE } = require('../../constants/entitlementEnums');
 const User = require('../../models/User.model');
 const auctionService = require('../../services/auction.service');
 const bidService = require('../../services/bid.service');
@@ -14,6 +17,7 @@ const notificationService = require('../../services/notification.service');
 const auctionCloser = require('../../services/auctionCloser.service');
 const { NOTIFICATION_TYPE } = require('../../constants/notification');
 const { AUCTION_STATUS, BID_STATUS, CLOSED_STATUSES, SELLER_TYPE } = require('../../constants/auctionEnums');
+const { PAYMENT_STATUS } = require('../../constants/walletEnums');
 const ApiError = require('../../utils/apiError');
 const httpStatus = require('../../constants/httpStatus');
 const MESSAGES = require('../../constants/messages');
@@ -537,6 +541,155 @@ const removePhoto = async (auctionId, photoId) => {
   return auctionService.decorate(auction, { viewerId: auction.sellerId });
 };
 
+/**
+ * Every device currently reserved by a Buy Now click (BUY_NOW_RESERVED), with
+ * what an operator needs to chase or settle it: the buyer, the order the click
+ * created (shipping address), the open Razorpay checkout, and any NEFT
+ * settlement recorded against it. Soonest-to-lapse first; reservations held
+ * for a pending NEFT (no deadline) come last.
+ */
+const listReservedBuyNow = async () => {
+  const auctions = await Auction.find({ status: AUCTION_STATUS.BUY_NOW_RESERVED })
+    .populate('winnerId', 'name mobile countryCode companyName')
+    .populate('sellerId', 'name mobile companyName')
+    .lean();
+
+  const ids = auctions.map((a) => a._id);
+  const [orders, payments, settlements] = await Promise.all([
+    Order.find({ auctionId: { $in: ids } }).sort({ createdAt: -1 }).lean(),
+    Payment.find({ auctionId: { $in: ids }, purpose: PAYMENT_PURPOSE.AUCTION })
+      .sort({ createdAt: -1 })
+      .lean(),
+    NeftSettlement.find({ auctionId: { $in: ids }, status: { $ne: NEFT_SETTLEMENT_STATUS.REJECTED } })
+      .populate('createdBy', 'email name')
+      .sort({ createdAt: -1 })
+      .lean(),
+  ]);
+
+  const firstFor = (rows, auction, extra = () => true) =>
+    rows.find((r) => String(r.auctionId) === String(auction._id) && extra(r)) || null;
+  const isBuyer = (auction) => (r) => String(r.buyerId ?? r.userId) === String(auction.winnerId?._id);
+
+  const items = auctions.map((a) => {
+    const order = firstFor(orders, a, isBuyer(a));
+    const payment = firstFor(payments, a, isBuyer(a));
+    const neft = firstFor(settlements, a);
+    return {
+      id: String(a._id),
+      device: a.device,
+      photo: a.photos?.[0]?.url || null,
+      sellerType: a.sellerType,
+      seller: a.sellerId,
+      buyer: a.winnerId,
+      pricePaise: a.salePricePaise ?? a.buyNowPricePaise,
+      paymentDueAt: a.paymentDueAt,
+      heldForNeft: !a.paymentDueAt && neft?.status === NEFT_SETTLEMENT_STATUS.PENDING,
+      endAt: a.endAt,
+      order: order && {
+        id: String(order._id),
+        shippingAddress: order.shippingAddress,
+        createdAt: order.createdAt,
+      },
+      razorpay: payment && {
+        orderId: payment.razorpayOrderId,
+        status: payment.status,
+        expiresAt: payment.expiresAt,
+      },
+      neft: neft && {
+        id: String(neft._id),
+        status: neft.status,
+        bankRef: neft.bankRef,
+        method: neft.method,
+        amountPaise: neft.amountPaise,
+        createdAt: neft.createdAt,
+        createdBy: neft.createdBy,
+      },
+    };
+  });
+
+  const due = (i) => (i.paymentDueAt ? new Date(i.paymentDueAt).getTime() : Infinity);
+  items.sort((x, y) => due(x) - due(y));
+
+  return { items, total: items.length };
+};
+
+// Statuses a listing can be deleted from: anything not sold and not in play.
+// Refused: SOLD, LIVE (open for bidding), and BUY_NOW_RESERVED / PAYMENT_PENDING
+// (a buyer is paying right now, so money can land at any moment).
+const DELETABLE_STATUSES = Object.freeze([
+  AUCTION_STATUS.DRAFT,
+  AUCTION_STATUS.SCHEDULED,
+  AUCTION_STATUS.ENDED_NO_BIDS,
+  AUCTION_STATUS.PAYMENT_EXPIRED,
+  AUCTION_STATUS.CANCELLED,
+]);
+
+/**
+ * Deletes a listing that is not sold and not in play, with its bids, its unpaid
+ * orders and the stored photo objects behind it.
+ *
+ * Payment rows are NOT deleted: they are the record of Razorpay orders. A
+ * listing with a PAID payment or a paid order is refused outright — money has
+ * moved, so it must stay.
+ *
+ * The delete is conditional on the status, in one atomic step, so a listing
+ * that goes live or into checkout at the same moment is never deleted.
+ */
+const deleteListing = async (auctionId, adminId) => {
+  const auction = await Auction.findById(auctionId).select('status').lean();
+  if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
+  if (!DELETABLE_STATUSES.includes(auction.status)) {
+    throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_DELETABLE);
+  }
+
+  const [paidPayment, paidOrder] = await Promise.all([
+    Payment.exists({ auctionId, status: PAYMENT_STATUS.PAID }),
+    Order.exists({ auctionId, paidAt: { $ne: null } }),
+  ]);
+  if (paidPayment || paidOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.HAS_PAYMENT);
+
+  const deleted = await Auction.findOneAndDelete({ _id: auctionId, status: { $in: DELETABLE_STATUSES } });
+  if (!deleted) {
+    const stillThere = await Auction.exists({ _id: auctionId });
+    if (!stillThere) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
+    throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_DELETABLE);
+  }
+
+  const [bids, orders] = await Promise.all([
+    Bid.deleteMany({ auctionId: deleted._id }),
+    Order.deleteMany({ auctionId: deleted._id, paidAt: null }),
+  ]);
+
+  // Best-effort, as in removePhoto: the listing is already gone, so a storage
+  // hiccup must not fail the request. Worst case an object is orphaned.
+  await Promise.all(
+    (deleted.photos || [])
+      .filter((p) => p.publicId)
+      .map((p) =>
+        uploadService.deleteProfileImage(p.publicId).catch((err) => {
+          console.error('[Auction] failed to delete photo object', p.publicId, err.message);
+        })
+      )
+  );
+
+  console.log(
+    '[Auction] listing deleted',
+    String(deleted._id),
+    'status',
+    deleted.status,
+    `bids ${bids.deletedCount}, unpaid orders ${orders.deletedCount}`,
+    'by admin',
+    String(adminId)
+  );
+
+  return {
+    id: String(deleted._id),
+    status: deleted.status,
+    bidsDeleted: bids.deletedCount,
+    ordersDeleted: orders.deletedCount,
+  };
+};
+
 /** Edits a draft. Published terms stay frozen, exactly as for a vendor. */
 const updateListing = async (auctionId, payload) => {
   const auction = await Auction.findById(auctionId);
@@ -975,6 +1128,9 @@ const rebid = async (auctionId, adminId) => {
 };
 
 module.exports = {
+  deleteListing,
+  listReservedBuyNow,
+  DELETABLE_STATUSES,
   getPlatformSeller,
   lookupImei,
   toDiagnosisReport,

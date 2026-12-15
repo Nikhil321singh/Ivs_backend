@@ -196,15 +196,46 @@ describe('admin device lookup', () => {
     expect(res.status).toBe(404);
   });
 
-  it('rejects a malformed IMEI before calling the vendor', async () => {
+  it('rejects an empty identifier before calling the vendor', async () => {
+    const { token } = await createAdmin();
+
+    for (const imei of ['', '   ', null]) {
+      const res = await asAdmin(token).post('/api/v1/admin/auctions/lookup-imei').send({ imei });
+      expect(res.status).toBe(422);
+    }
+    // No stub was registered, so a call would have failed the suite.
+  });
+
+  it('accepts any identifier — digits or letters, any length — and asks Blancco', async () => {
+    const { token } = await createAdmin();
+
+    for (const imei of ['123', 'SN-ABC123XYZ', '35637016283896212345', 356370162838962]) {
+      stubEmpty();
+      const res = await asAdmin(token).post('/api/v1/admin/auctions/lookup-imei').send({ imei });
+      // Passed validation and reached the vendor, which had no report.
+      expect(res.status).toBe(404);
+    }
+  });
+
+  it('creates a listing whose IMEI is any text', async () => {
+    stubEmpty();
     const { token } = await createAdmin();
 
     const res = await asAdmin(token)
-      .post('/api/v1/admin/auctions/lookup-imei')
-      .send({ imei: '123' });
+      .post('/api/v1/admin/auctions')
+      .send({
+        device: { brand: 'Apple', model: 'iPad 9', imei: '  SN-DMPXK12AB  ' },
+        condition: 'A',
+        photos: [{ url: 'https://example.test/c.jpg', publicId: 'auctions/c.jpg' }],
+        startPricePaise: 900000,
+        bidIncrementPaise: 25000,
+        startAt: new Date(Date.now() - 1000).toISOString(),
+        endAt: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
+      });
 
-    expect(res.status).toBe(422);
-    // No stub was registered, so a call would have failed the suite.
+    expect(res.status).toBe(201);
+    const auction = await Auction.findById(res.body.data.auction.id);
+    expect(auction.device.imei).toBe('SN-DMPXK12AB');
   });
 
   it('attaches the report automatically when a listing is created with an IMEI', async () => {

@@ -2,12 +2,13 @@ const Auction = require('../../models/Auction.model');
 const Order = require('../../models/Order.model');
 const Payment = require('../../models/Payment.model');
 const User = require('../../models/User.model');
+const Bid = require('../../models/Bid.model');
 const NeftSettlement = require('../../models/NeftSettlement.model');
 const {
   NEFT_SETTLEMENT_STATUS,
   OFFLINE_PAYMENT_METHOD,
 } = require('../../models/NeftSettlement.model');
-const { AUCTION_STATUS, ORDER_SOURCE } = require('../../constants/auctionEnums');
+const { AUCTION_STATUS, BID_STATUS, ORDER_SOURCE, FULFILMENT_STATUS } = require('../../constants/auctionEnums');
 const { PAYMENT_STATUS } = require('../../constants/walletEnums');
 const { PAYMENT_PURPOSE } = require('../../constants/entitlementEnums');
 const ApiError = require('../../utils/apiError');
@@ -27,6 +28,26 @@ const WIN_SETTLEABLE = [AUCTION_STATUS.PAYMENT_PENDING, AUCTION_STATUS.PAYMENT_E
 // buyNow price and no winner yet.
 const BUY_NOW_SETTLEABLE = [AUCTION_STATUS.SCHEDULED, AUCTION_STATUS.DRAFT];
 
+// A reserved Buy Now (BUY_NOW_RESERVED) can be settled too: the buyer clicked
+// Buy Now in the app and then paid by NEFT/IMPS instead of Razorpay. The buyer
+// and price are the reservation's own, and the order the click created (with the
+// buyer's shipping address) is the one that gets marked paid.
+//
+// Recording such a settlement HOLDS the reservation (paymentDueAt -> null) so the
+// sweeper does not hand the device back to the market while a second admin is
+// still verifying the bank transfer. Rejecting it releases the hold.
+const isReservedBuyNow = (auction, kind) =>
+  kind === ORDER_SOURCE.BUY_NOW && auction.status === AUCTION_STATUS.BUY_NOW_RESERVED;
+
+/** The reserved buyer's open (unpaid, not cancelled) order, if any. */
+const reservedOrder = (auction, buyerId) =>
+  Order.findOne({
+    auctionId: auction._id,
+    buyerId,
+    paidAt: null,
+    fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED },
+  });
+
 /**
  * Record a pending off-platform settlement (the "maker" step). Validates the
  * auction is in a shape that can be settled and freezes buyer + amount from it.
@@ -37,8 +58,17 @@ const record = async ({ auctionId, kind, bankRef, method, buyerMobile }, adminId
   const auction = await Auction.findById(auctionId).lean();
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
-  const existingOrder = await Order.findOne({ auctionId: auction._id }).lean();
+  const reserved = isReservedBuyNow(auction, kind);
+
+  // A reserved Buy Now already has the buyer's unpaid order from the click; only
+  // a PAID order blocks it. Anything else must have no order at all.
+  const existingOrder = await Order.findOne(
+    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : { auctionId: auction._id }
+  ).lean();
   if (existingOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
+
+  const paidPayment = await Payment.exists({ auctionId: auction._id, status: PAYMENT_STATUS.PAID });
+  if (paidPayment) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
 
   const liveSettlement = await NeftSettlement.findOne({
     auctionId: auction._id,
@@ -55,9 +85,19 @@ const record = async ({ auctionId, kind, bankRef, method, buyerMobile }, adminId
     }
     buyerId = auction.winnerId;
     amountPaise = auction.salePricePaise ?? auction.currentBidPaise;
+  } else if (reserved) {
+    // The buyer is the one holding the reservation; the operator does not name one.
+    if (!auction.winnerId) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_NOT_SETTLEABLE);
+    buyerId = auction.winnerId;
+    amountPaise = auction.salePricePaise ?? auction.buyNowPricePaise;
   } else {
     // BUY_NOW: a SCHEDULED listing bought off-platform; the buyer is whoever the
     // operator names, since no winner was ever decided on the platform.
+    if (!buyerMobile) {
+      throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.ADMIN.NEFT_BUYER_REQUIRED, [
+        { field: 'buyerMobile', message: MESSAGES.ADMIN.NEFT_BUYER_REQUIRED },
+      ]);
+    }
     if (!BUY_NOW_SETTLEABLE.includes(auction.status) || !auction.buyNowPricePaise) {
       throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_NOT_SETTLEABLE);
     }
@@ -71,16 +111,43 @@ const record = async ({ auctionId, kind, bankRef, method, buyerMobile }, adminId
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_NO_AMOUNT);
   }
 
-  return NeftSettlement.create({
-    auctionId: auction._id,
-    kind,
-    buyerId,
-    amountPaise,
-    bankRef,
-    method: method || OFFLINE_PAYMENT_METHOD.NEFT,
-    createdBy: adminId,
-  });
+  if (reserved) {
+    // Hold the reservation, atomically and only while it is still this buyer's.
+    // If it lapsed (or the buyer's Razorpay payment completed) a moment ago,
+    // nothing is recorded.
+    const held = await Auction.findOneAndUpdate(
+      { _id: auction._id, status: AUCTION_STATUS.BUY_NOW_RESERVED, winnerId: buyerId },
+      { $set: { paymentDueAt: null } }
+    );
+    if (!held) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_NOT_SETTLEABLE);
+  }
+
+  try {
+    return await NeftSettlement.create({
+      auctionId: auction._id,
+      kind,
+      buyerId,
+      amountPaise,
+      bankRef,
+      method: method || OFFLINE_PAYMENT_METHOD.NEFT,
+      createdBy: adminId,
+    });
+  } catch (err) {
+    if (reserved) await releaseHold(auction._id, buyerId);
+    throw err;
+  }
 };
+
+/**
+ * Lets the sweeper release a reservation that was held for NEFT: setting the
+ * deadline to now makes the next sweep revert it to LIVE and tell the buyer,
+ * exactly as an unpaid reservation would be.
+ */
+const releaseHold = (auctionId, buyerId) =>
+  Auction.updateOne(
+    { _id: auctionId, status: AUCTION_STATUS.BUY_NOW_RESERVED, winnerId: buyerId, paymentDueAt: null },
+    { $set: { paymentDueAt: new Date() } }
+  );
 
 const list = async ({ page = 1, limit = 20, status } = {}) => {
   const query = {};
@@ -119,7 +186,11 @@ const settle = async (settlement) => {
   const auction = await Auction.findById(settlement.auctionId).lean();
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
 
-  const existingOrder = await Order.findOne({ auctionId: auction._id }).lean();
+  const reserved = isReservedBuyNow(auction, settlement.kind);
+
+  const existingOrder = await Order.findOne(
+    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : { auctionId: auction._id }
+  ).lean();
   if (existingOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
 
   const ts = new Date();
@@ -145,23 +216,53 @@ const settle = async (settlement) => {
     },
   });
 
-  const order = await Order.create({
-    auctionId: auction._id,
-    buyerId: settlement.buyerId,
-    sellerId: auction.sellerId,
-    sellerType: auction.sellerType,
-    source: settlement.kind,
-    amountPaise: settlement.amountPaise,
-    bidId: isWin ? auction.winningBidId : null,
-    paymentId: payment._id,
-    paidAt: ts,
-    shippingAddress: null,
-  });
+  // A reserved Buy Now reuses the order the buyer's click created — it carries
+  // their shipping address. Everything else gets a fresh order.
+  const openOrder = reserved ? await reservedOrder(auction, settlement.buyerId) : null;
+  let order;
+  if (openOrder) {
+    order = await Order.findOneAndUpdate(
+      { _id: openOrder._id, paidAt: null },
+      { $set: { paidAt: ts, paymentId: payment._id, amountPaise: settlement.amountPaise } },
+      { new: true }
+    );
+    if (!order) {
+      await Payment.deleteOne({ _id: payment._id });
+      throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
+    }
+  } else {
+    order = await Order.create({
+      auctionId: auction._id,
+      buyerId: settlement.buyerId,
+      sellerId: auction.sellerId,
+      sellerType: auction.sellerType,
+      source: settlement.kind,
+      amountPaise: settlement.amountPaise,
+      bidId: isWin ? auction.winningBidId : null,
+      paymentId: payment._id,
+      paidAt: ts,
+      shippingAddress: null,
+    });
+  }
 
-  const filter = isWin
-    ? { _id: auction._id, status: { $in: WIN_SETTLEABLE } }
-    : { _id: auction._id, status: { $in: BUY_NOW_SETTLEABLE } };
-  const set = isWin
+  let filter;
+  if (isWin) filter = { _id: auction._id, status: { $in: WIN_SETTLEABLE } };
+  else if (reserved) {
+    filter = { _id: auction._id, status: AUCTION_STATUS.BUY_NOW_RESERVED, winnerId: settlement.buyerId };
+  } else filter = { _id: auction._id, status: { $in: BUY_NOW_SETTLEABLE } };
+
+  let set;
+  if (reserved) {
+    set = {
+      status: AUCTION_STATUS.SOLD,
+      winningBidId: null,
+      salePricePaise: settlement.amountPaise,
+      soldAt: ts,
+      closedAt: ts,
+      paymentId: payment._id,
+      paymentDueAt: null,
+    };
+  } else set = isWin
     ? {
         status: AUCTION_STATUS.SOLD,
         winnerId: settlement.buyerId,
@@ -181,9 +282,23 @@ const settle = async (settlement) => {
 
   const claimed = await Auction.findOneAndUpdate(filter, { $set: set }, { new: true });
   if (!claimed) {
-    await Order.deleteOne({ _id: order._id });
+    if (openOrder) {
+      await Order.updateOne(
+        { _id: order._id },
+        { $set: { paidAt: null, paymentId: openOrder.paymentId ?? null, amountPaise: openOrder.amountPaise } }
+      );
+    } else {
+      await Order.deleteOne({ _id: order._id });
+    }
     await Payment.deleteOne({ _id: payment._id });
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_NOT_SETTLEABLE);
+  }
+
+  // The device went to the Buy Now buyer: anyone who bid before the click has
+  // lost (as completeSale does for a Razorpay Buy Now), so their bids stop
+  // showing as ongoing.
+  if (reserved) {
+    await Bid.updateMany({ auctionId: auction._id }, { $set: { status: BID_STATUS.LOST } });
   }
 
   console.warn(
@@ -228,6 +343,10 @@ const reject = async (id, reason, adminId) => {
   settlement.reviewedBy = adminId;
   settlement.reviewedAt = new Date();
   await settlement.save();
+
+  // If this settlement was holding a Buy Now reservation, let it go.
+  if (settlement.kind === ORDER_SOURCE.BUY_NOW) await releaseHold(settlement.auctionId, settlement.buyerId);
+
   return settlement;
 };
 

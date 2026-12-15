@@ -265,11 +265,20 @@ const takeDownAuctionValidator = [
  * money in paise, times as ISO strings, condition from the shared enum — so a
  * platform listing and a vendor listing are the same shape of thing.
  */
+// The listing IMEI field takes any identifier — digits or letters, any length —
+// so devices without a standard 15-digit IMEI (serial-only stock, etc.) can be
+// looked up and listed. Only an empty value is refused. Numbers are coerced to
+// strings so a JSON number and a typed string behave the same.
+const asIdentifier = (value) => (value === null || value === undefined ? value : String(value));
+
 const lookupImeiValidator = [
   body('imei')
+    .customSanitizer(asIdentifier)
+    .isString()
+    .withMessage('An IMEI or device identifier is required.')
     .trim()
-    .matches(/^[0-9]{15}$/)
-    .withMessage('A 15-digit IMEI is required.'),
+    .notEmpty()
+    .withMessage('An IMEI or device identifier is required.'),
 ];
 
 const createListingValidator = [
@@ -281,9 +290,10 @@ const createListingValidator = [
   body('device.color').optional({ nullable: true }).trim().isLength({ max: 40 }),
   body('device.imei')
     .optional({ nullable: true })
-    .trim()
-    .matches(/^\d{15}$/)
-    .withMessage('IMEI must be exactly 15 digits.'),
+    .customSanitizer(asIdentifier)
+    .isString()
+    .withMessage('IMEI must be text or a number.')
+    .trim(),
   body('condition')
     .isIn(Object.values(DEVICE_CONDITION))
     .withMessage(`condition must be one of: ${Object.values(DEVICE_CONDITION).join(', ')}.`),
@@ -431,12 +441,10 @@ const recordNeftValidator = [
     .optional()
     .isIn(['NEFT', 'IMPS', 'MANUAL'])
     .withMessage('method must be NEFT, IMPS or MANUAL.'),
-  // A buyer is only named for BUY_NOW; a win's buyer is the auction's winner.
-  body('buyerMobile')
-    .if(body('kind').equals('BUY_NOW'))
-    .trim()
-    .notEmpty()
-    .withMessage('buyerMobile is required for a BUY_NOW settlement.'),
+  // A buyer is only named for an off-platform BUY_NOW; a win's buyer is the
+  // auction's winner and a reserved Buy Now's is the reserving buyer. The
+  // service requires it where it is needed, since only it knows the status.
+  body('buyerMobile').optional({ values: 'falsy' }).trim(),
 ];
 
 const neftIdParamValidator = [
