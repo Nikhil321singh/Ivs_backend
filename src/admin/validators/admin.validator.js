@@ -441,12 +441,10 @@ const recordNeftValidator = [
     .optional()
     .isIn(['NEFT', 'IMPS', 'MANUAL'])
     .withMessage('method must be NEFT, IMPS or MANUAL.'),
-  // A buyer is only named for BUY_NOW; a win's buyer is the auction's winner.
-  body('buyerMobile')
-    .if(body('kind').equals('BUY_NOW'))
-    .trim()
-    .notEmpty()
-    .withMessage('buyerMobile is required for a BUY_NOW settlement.'),
+  // A buyer is only named for an off-platform BUY_NOW; a win's buyer is the
+  // auction's winner and a reserved Buy Now's is the reserving buyer. The
+  // service requires it where it is needed, since only it knows the status.
+  body('buyerMobile').optional({ values: 'falsy' }).trim(),
 ];
 
 const neftIdParamValidator = [

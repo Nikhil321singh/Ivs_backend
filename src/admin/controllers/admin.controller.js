@@ -285,6 +285,12 @@ const listAuctions = asyncHandler(async (req, res) => {
   successResponse(res, httpStatus.OK, MESSAGES.AUCTION.LIST_FETCHED, data);
 });
 
+const listReservedBuyNow = asyncHandler(async (req, res) => {
+  const data = await auctionAdminService.listReservedBuyNow();
+
+  successResponse(res, httpStatus.OK, MESSAGES.ADMIN.RESERVED_BUY_NOW_FETCHED, data);
+});
+
 const getAuctionDetail = asyncHandler(async (req, res) => {
   const data = await auctionAdminService.getAuction(req.params.auctionId);
 
@@ -343,10 +349,10 @@ const confirmS3Photo = asyncHandler(async (req, res) => {
   successResponse(res, httpStatus.CREATED, MESSAGES.AUCTION.PHOTOS_ADDED, { auction });
 });
 
-const deleteDraftListing = asyncHandler(async (req, res) => {
-  const data = await auctionAdminService.deleteDraft(req.params.auctionId, req.admin._id);
+const deleteListing = asyncHandler(async (req, res) => {
+  const data = await auctionAdminService.deleteListing(req.params.auctionId, req.admin._id);
 
-  successResponse(res, httpStatus.OK, MESSAGES.AUCTION.DRAFT_DELETED, data);
+  successResponse(res, httpStatus.OK, MESSAGES.AUCTION.LISTING_DELETED, data);
 });
 
 const removeListingPhoto = asyncHandler(async (req, res) => {
@@ -527,7 +533,8 @@ const getVendorLedger = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-  deleteDraftListing,
+  deleteListing,
+  listReservedBuyNow,
   login,
   me,
   getSettings,
