@@ -16,9 +16,17 @@ const { SETTING_KEYS } = require('../../constants/settings');
 const notificationService = require('../../services/notification.service');
 const auctionCloser = require('../../services/auctionCloser.service');
 const { NOTIFICATION_TYPE } = require('../../constants/notification');
-const { AUCTION_STATUS, BID_STATUS, CLOSED_STATUSES, SELLER_TYPE } = require('../../constants/auctionEnums');
+const {
+  AUCTION_STATUS,
+  BID_STATUS,
+  CLOSED_STATUSES,
+  SELLER_TYPE,
+  FULFILMENT_STATUS,
+} = require('../../constants/auctionEnums');
 const { PAYMENT_STATUS } = require('../../constants/walletEnums');
 const ApiError = require('../../utils/apiError');
+const { deviceSearchQuery } = require('../../utils/deviceSearch');
+const { dateRangeFilter, dateSort } = require('../../utils/listFilters');
 const httpStatus = require('../../constants/httpStatus');
 const MESSAGES = require('../../constants/messages');
 
@@ -41,23 +49,29 @@ const paginate = ({ page = 1, limit = 20 }) => {
   return { safePage, safeLimit, skip: (safePage - 1) * safeLimit };
 };
 
-const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Every auction, filterable. Includes drafts, which customers never see. */
-const listAuctions = async ({ page, limit, status = null, sellerId = null, search = null } = {}) => {
+const listAuctions = async ({
+  page,
+  limit,
+  status = null,
+  sellerId = null,
+  search = null,
+  from = null,
+  to = null,
+  sort = 'newest',
+} = {}) => {
   const { safePage, safeLimit, skip } = paginate({ page, limit });
 
-  const query = {};
+  const query = { ...dateRangeFilter('endAt', from, to) };
   if (status) query.status = { $in: String(status).split(',').map((s) => s.trim()) };
   if (sellerId) query.sellerId = sellerId;
-  if (search) {
-    const rx = new RegExp(escapeRegex(search), 'i');
-    query.$or = [{ 'device.brand': rx }, { 'device.model': rx }, { 'device.imei': rx }];
-  }
+  const deviceFilter = deviceSearchQuery(search);
+  if (deviceFilter) Object.assign(query, deviceFilter);
 
   const [items, total] = await Promise.all([
     Auction.find(query)
-      .sort({ createdAt: -1 })
+      .sort(dateSort('endAt', sort))
       .skip(skip)
       .limit(safeLimit)
       .populate('sellerId', 'name mobile userType')
@@ -548,8 +562,11 @@ const removePhoto = async (auctionId, photoId) => {
  * settlement recorded against it. Soonest-to-lapse first; reservations held
  * for a pending NEFT (no deadline) come last.
  */
-const listReservedBuyNow = async () => {
-  const auctions = await Auction.find({ status: AUCTION_STATUS.BUY_NOW_RESERVED })
+const listReservedBuyNow = async ({ search = null } = {}) => {
+  const auctions = await Auction.find({
+    status: AUCTION_STATUS.BUY_NOW_RESERVED,
+    ...(deviceSearchQuery(search) || {}),
+  })
     .populate('winnerId', 'name mobile countryCode companyName')
     .populate('sellerId', 'name mobile companyName')
     .lean();
@@ -1060,10 +1077,18 @@ const rebid = async (auctionId, adminId) => {
   }
 
   // Never discard a round that took money. soldAt/paymentId should already be
-  // unset in these states, but any Order or Payment row is a hard stop.
+  // unset in these states. A paid or still-open order, or a payment that
+  // captured (even if since refunded), is a hard stop. An abandoned Buy Now —
+  // its order CANCELLED unpaid, its payment never captured — is not.
   const [orders, payments] = await Promise.all([
-    Order.countDocuments({ auctionId: source._id }),
-    Payment.countDocuments({ auctionId: source._id }),
+    Order.countDocuments({
+      auctionId: source._id,
+      $or: [{ paidAt: { $ne: null } }, { fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED } }],
+    }),
+    Payment.countDocuments({
+      auctionId: source._id,
+      status: { $in: [PAYMENT_STATUS.PAID, PAYMENT_STATUS.REFUNDED] },
+    }),
   ]);
   if (source.soldAt || source.paymentId || orders > 0 || payments > 0) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.REBID_HAS_PAYMENTS);

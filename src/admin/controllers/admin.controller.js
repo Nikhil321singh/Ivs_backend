@@ -286,7 +286,7 @@ const listAuctions = asyncHandler(async (req, res) => {
 });
 
 const listReservedBuyNow = asyncHandler(async (req, res) => {
-  const data = await auctionAdminService.listReservedBuyNow();
+  const data = await auctionAdminService.listReservedBuyNow({ search: req.query.search });
 
   successResponse(res, httpStatus.OK, MESSAGES.ADMIN.RESERVED_BUY_NOW_FETCHED, data);
 });

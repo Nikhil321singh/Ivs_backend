@@ -1,10 +1,13 @@
 const mongoose = require('mongoose');
 const Order = require('../models/Order.model');
 const Auction = require('../models/Auction.model');
+const User = require('../models/User.model');
 const notificationService = require('./notification.service');
 const { NOTIFICATION_TYPE } = require('../constants/notification');
 const { FULFILMENT_STATUS } = require('../constants/auctionEnums');
 const ApiError = require('../utils/apiError');
+const { deviceSearchQuery, escapeRegex, normalise, isMobile } = require('../utils/deviceSearch');
+const { dateRangeFilter, dateSort } = require('../utils/listFilters');
 const httpStatus = require('../constants/httpStatus');
 const MESSAGES = require('../constants/messages');
 
@@ -148,25 +151,44 @@ const getByIdForBuyer = async (buyerId, orderId) => {
  * Admin
  * ------------------------------------------------------------------ */
 
-const list = async ({ page = 1, limit = 20, status = null, search = null } = {}) => {
+const list = async ({
+  page = 1,
+  limit = 20,
+  status = null,
+  search = null,
+  from = null,
+  to = null,
+  sort = 'newest',
+} = {}) => {
   const safePage = Math.max(1, parseInt(page, 10) || 1);
   const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
   const skip = (safePage - 1) * safeLimit;
 
-  const query = {};
+  const query = { ...dateRangeFilter('createdAt', from, to) };
   if (status) query.fulfilmentStatus = status;
-  if (search) {
-    const rx = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-    query.$or = [
+  const text = normalise(search);
+  if (text) {
+    const rx = new RegExp(escapeRegex(text), 'i');
+    const ors = [
       { 'shippingAddress.name': rx },
       { 'shippingAddress.phone': rx },
       { 'shippingAddress.pincode': rx },
     ];
+    // Orders carry no device fields — find the auctions whose device matches
+    // (model words or IMEI) and include their orders.
+    const auctionIds = await Auction.find(deviceSearchQuery(text)).distinct('_id');
+    if (auctionIds.length) ors.push({ auctionId: { $in: auctionIds } });
+    // NEFT orders can lack a shipping address; reach them by the buyer's mobile.
+    if (isMobile(text)) {
+      const buyerIds = await User.find({ mobile: text.replace(/[\s-]/g, '') }).distinct('_id');
+      if (buyerIds.length) ors.push({ buyerId: { $in: buyerIds } });
+    }
+    query.$or = ors;
   }
 
   const [items, total] = await Promise.all([
     Order.find(query)
-      .sort({ createdAt: -1 })
+      .sort(dateSort('createdAt', sort))
       .skip(skip)
       .limit(safeLimit)
       .populate('buyerId', 'name mobile')

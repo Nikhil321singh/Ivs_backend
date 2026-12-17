@@ -267,6 +267,8 @@ auctionSchema.index({ status: 1, endAt: 1, startAt: 1 });
 auctionSchema.index({ sellerId: 1, status: 1, createdAt: -1 });
 // Brand is the headline filter; paired with status so it stays selective.
 auctionSchema.index({ status: 1, 'device.brand': 1 });
+// Admin search by IMEI (exact or anchored prefix) across every status.
+auctionSchema.index({ 'device.imei': 1 });
 // The payment-expiry sweep.
 auctionSchema.index({ status: 1, paymentDueAt: 1 });
 
