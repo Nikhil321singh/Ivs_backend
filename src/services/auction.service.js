@@ -119,6 +119,7 @@ const decorate = (auction, { viewerId = null, diagnosis = null, verification = n
     device: auction.device,
     condition: auction.condition,
     conditionNotes: auction.conditionNotes,
+    manualBatteryHealthPercent: auction.manualBatteryHealthPercent ?? null,
     photos: (auction.photos || []).map((photo) => ({
       id: String(photo._id),
       url: photo.url,

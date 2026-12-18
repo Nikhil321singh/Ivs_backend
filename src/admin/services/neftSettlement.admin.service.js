@@ -12,6 +12,7 @@ const { AUCTION_STATUS, BID_STATUS, ORDER_SOURCE, FULFILMENT_STATUS } = require(
 const { PAYMENT_STATUS } = require('../../constants/walletEnums');
 const { PAYMENT_PURPOSE } = require('../../constants/entitlementEnums');
 const ApiError = require('../../utils/apiError');
+const { deviceSearchQuery, escapeRegex, normalise, isMobile } = require('../../utils/deviceSearch');
 const httpStatus = require('../../constants/httpStatus');
 const MESSAGES = require('../../constants/messages');
 
@@ -39,6 +40,28 @@ const BUY_NOW_SETTLEABLE = [AUCTION_STATUS.SCHEDULED, AUCTION_STATUS.DRAFT];
 const isReservedBuyNow = (auction, kind) =>
   kind === ORDER_SOURCE.BUY_NOW && auction.status === AUCTION_STATUS.BUY_NOW_RESERVED;
 
+/**
+ * Orders that still count against settling an auction. A CANCELLED order that
+ * never took money (e.g. an abandoned Buy Now click) is history, not a sale, so
+ * it must not block recording a NEFT. A paid order always counts.
+ */
+const liveOrderQuery = (auctionId) => ({
+  auctionId,
+  $or: [{ paidAt: { $ne: null } }, { fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED } }],
+});
+
+/** The buyer's most recently saved delivery address, shaped for an Order, or null. */
+const buyerSavedAddress = async (buyerId) => {
+  const user = await User.findById(buyerId).select('addresses').lean();
+  const last = user?.addresses?.[user.addresses.length - 1];
+  if (!last) return null;
+  const { name, phone, line1, line2, landmark, city, state, pincode } = last;
+  // Order's address schema requires these; a partial one would fail the create
+  // after the PAID payment is already written, so skip it instead.
+  if (![name, phone, line1, city, state, pincode].every(Boolean)) return null;
+  return { name, phone, line1, line2: line2 || null, landmark: landmark || null, city, state, pincode };
+};
+
 /** The reserved buyer's open (unpaid, not cancelled) order, if any. */
 const reservedOrder = (auction, buyerId) =>
   Order.findOne({
@@ -61,9 +84,10 @@ const record = async ({ auctionId, kind, bankRef, method, buyerMobile }, adminId
   const reserved = isReservedBuyNow(auction, kind);
 
   // A reserved Buy Now already has the buyer's unpaid order from the click; only
-  // a PAID order blocks it. Anything else must have no order at all.
+  // a PAID order blocks it. Anything else must have no live order (an unpaid
+  // CANCELLED one is ignored).
   const existingOrder = await Order.findOne(
-    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : { auctionId: auction._id }
+    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : liveOrderQuery(auction._id)
   ).lean();
   if (existingOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
 
@@ -149,9 +173,22 @@ const releaseHold = (auctionId, buyerId) =>
     { $set: { paymentDueAt: new Date() } }
   );
 
-const list = async ({ page = 1, limit = 20, status } = {}) => {
+const list = async ({ page = 1, limit = 20, status, search = null } = {}) => {
   const query = {};
   if (status) query.status = status;
+  const text = normalise(search);
+  if (text) {
+    // Settlements carry no device fields — match through their auction's
+    // device (model words or IMEI), plus the buyer's mobile or the bank ref.
+    const ors = [{ bankRef: new RegExp(escapeRegex(text), 'i') }];
+    const auctionIds = await Auction.find(deviceSearchQuery(text)).distinct('_id');
+    if (auctionIds.length) ors.push({ auctionId: { $in: auctionIds } });
+    if (isMobile(text)) {
+      const buyerIds = await User.find({ mobile: text.replace(/[\s-]/g, '') }).distinct('_id');
+      if (buyerIds.length) ors.push({ buyerId: { $in: buyerIds } });
+    }
+    query.$or = ors;
+  }
 
   const safePage = Math.max(1, parseInt(page, 10) || 1);
   const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
@@ -189,7 +226,7 @@ const settle = async (settlement) => {
   const reserved = isReservedBuyNow(auction, settlement.kind);
 
   const existingOrder = await Order.findOne(
-    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : { auctionId: auction._id }
+    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : liveOrderQuery(auction._id)
   ).lean();
   if (existingOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
 
@@ -231,6 +268,8 @@ const settle = async (settlement) => {
       throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
     }
   } else {
+    // No checkout ran, so nobody picked an address. Use the buyer's most
+    // recently saved one, so the order can ship and the invoice has a Bill-to.
     order = await Order.create({
       auctionId: auction._id,
       buyerId: settlement.buyerId,
@@ -241,7 +280,7 @@ const settle = async (settlement) => {
       bidId: isWin ? auction.winningBidId : null,
       paymentId: payment._id,
       paidAt: ts,
-      shippingAddress: null,
+      shippingAddress: await buyerSavedAddress(settlement.buyerId),
     });
   }
 
