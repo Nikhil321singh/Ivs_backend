@@ -189,3 +189,95 @@ describe('DELETE /admin/auctions/:auctionId (delete a listing)', () => {
     expect(await Auction.exists({ _id: id })).not.toBeNull();
   });
 });
+
+describe('DELETE /admin/auctions/:auctionId?live=true ("Delete bid" on a live listing)', () => {
+  let deleteObject;
+
+  beforeEach(() => {
+    deleteObject = jest.spyOn(uploadService, 'deleteProfileImage').mockResolvedValue();
+  });
+
+  afterEach(() => {
+    deleteObject.mockRestore();
+  });
+
+  it('deletes a LIVE auction with its bids', async () => {
+    const { token } = await createAdmin();
+    const { user: buyer } = await createUser();
+    const id = await createListing(token, AUCTION_STATUS.LIVE);
+    await addBid(id, buyer._id, BID_STATUS.HIGHEST);
+
+    const res = await asAdmin(token).delete(`/api/v1/admin/auctions/${id}?live=true`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toMatchObject({ id, status: AUCTION_STATUS.LIVE, bidsDeleted: 1 });
+    expect(await Auction.exists({ _id: id })).toBeNull();
+    expect(await Bid.countDocuments({ auctionId: id })).toBe(0);
+  });
+
+  it.each([AUCTION_STATUS.SOLD, AUCTION_STATUS.BUY_NOW_RESERVED, AUCTION_STATUS.PAYMENT_PENDING])(
+    'still refuses a %s listing',
+    async (status) => {
+      const { token } = await createAdmin();
+      const id = await createListing(token, status);
+
+      const res = await asAdmin(token).delete(`/api/v1/admin/auctions/${id}?live=true`);
+
+      expect(res.status).toBe(409);
+      expect(await Auction.exists({ _id: id })).not.toBeNull();
+    }
+  );
+
+  it('refuses a LIVE auction that has a PAID payment', async () => {
+    const { token } = await createAdmin();
+    const { user: buyer } = await createUser();
+    const id = await createListing(token, AUCTION_STATUS.LIVE);
+    await addPayment(id, buyer._id, PAYMENT_STATUS.PAID);
+
+    const res = await asAdmin(token).delete(`/api/v1/admin/auctions/${id}?live=true`);
+
+    expect(res.status).toBe(409);
+    expect(await Auction.exists({ _id: id })).not.toBeNull();
+  });
+});
+
+describe('Remarks and manual battery health on a listing', () => {
+  const patch = (token, id, body) =>
+    request(app).patch(`/api/v1/admin/auctions/${id}`).set('Authorization', `Bearer ${token}`).send(body);
+
+  it('saves remarks and a typed battery health, and returns them', async () => {
+    const { token } = await createAdmin();
+    const id = await createListing(token);
+
+    const res = await patch(token, id, { conditionNotes: 'Small scratch on frame', manualBatteryHealthPercent: 87 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.auction).toMatchObject({
+      conditionNotes: 'Small scratch on frame',
+      manualBatteryHealthPercent: 87,
+    });
+  });
+
+  it.each([0, 101, 'abc', 50.5])('rejects battery health %p', async (value) => {
+    const { token } = await createAdmin();
+    const id = await createListing(token);
+
+    const res = await patch(token, id, { manualBatteryHealthPercent: value });
+
+    expect(res.status).toBe(422);
+    expect((await Auction.findById(id)).manualBatteryHealthPercent).toBeNull();
+  });
+
+  it('drops the typed battery health once a report is attached', async () => {
+    const { token } = await createAdmin();
+    const id = await createListing(token);
+    await patch(token, id, { manualBatteryHealthPercent: 87 });
+
+    const res = await patch(token, id, {
+      diagnosisReport: { grade: 'A', imei: '350000000000011', battery: { healthPercent: 91 } },
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.auction.manualBatteryHealthPercent).toBeNull();
+  });
+});

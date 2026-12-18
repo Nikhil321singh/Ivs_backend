@@ -86,6 +86,9 @@ const auctionSchema = new Schema(
       required: true,
     },
     conditionNotes: { type: String, default: null, trim: true },
+    // Battery health (%) typed by an operator when no diagnosis report could be
+    // fetched. Cleared whenever a report is attached — the report wins.
+    manualBatteryHealthPercent: { type: Number, min: 1, max: 100, default: null },
     photos: { type: [photoSchema], default: [] },
 
     // Snapshot of the Grest diagnostic report as run through the external c2b

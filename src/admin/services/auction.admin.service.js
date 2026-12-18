@@ -365,6 +365,8 @@ const createListing = async (payload, adminId) => {
     condition: payload.condition,
     conditionNotes: payload.conditionNotes || null,
     diagnosisReport,
+    // The report wins over a typed battery reading.
+    manualBatteryHealthPercent: diagnosisReport ? null : payload.manualBatteryHealthPercent ?? null,
     photos: payload.photos || [],
     startPricePaise: payload.startPricePaise,
     bidIncrementPaise: payload.bidIncrementPaise,
@@ -383,6 +385,7 @@ const EDITABLE = [
   'condition',
   'conditionNotes',
   'diagnosisReport',
+  'manualBatteryHealthPercent',
   'photos',
   'startPricePaise',
   'bidIncrementPaise',
@@ -652,10 +655,14 @@ const DELETABLE_STATUSES = Object.freeze([
  * The delete is conditional on the status, in one atomic step, so a listing
  * that goes live or into checkout at the same moment is never deleted.
  */
-const deleteListing = async (auctionId, adminId) => {
+const deleteListing = async (auctionId, adminId, { allowLive = false } = {}) => {
+  // "Delete bid" on the Edit live listing page may also remove a LIVE auction,
+  // bids and all. Never BUY_NOW_RESERVED / PAYMENT_PENDING: a buyer is paying.
+  const deletable = allowLive ? [...DELETABLE_STATUSES, AUCTION_STATUS.LIVE] : DELETABLE_STATUSES;
+
   const auction = await Auction.findById(auctionId).select('status').lean();
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
-  if (!DELETABLE_STATUSES.includes(auction.status)) {
+  if (!deletable.includes(auction.status)) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_DELETABLE);
   }
 
@@ -665,12 +672,16 @@ const deleteListing = async (auctionId, adminId) => {
   ]);
   if (paidPayment || paidOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.HAS_PAYMENT);
 
-  const deleted = await Auction.findOneAndDelete({ _id: auctionId, status: { $in: DELETABLE_STATUSES } });
+  const deleted = await Auction.findOneAndDelete({ _id: auctionId, status: { $in: deletable } });
   if (!deleted) {
     const stillThere = await Auction.exists({ _id: auctionId });
     if (!stillThere) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_DELETABLE);
   }
+
+  // Bidders on a live auction are told it is gone — read before the bids are.
+  const bidders =
+    deleted.status === AUCTION_STATUS.LIVE ? await Bid.distinct('bidderId', { auctionId: deleted._id }) : [];
 
   const [bids, orders] = await Promise.all([
     Bid.deleteMany({ auctionId: deleted._id }),
@@ -687,6 +698,22 @@ const deleteListing = async (auctionId, adminId) => {
           console.error('[Auction] failed to delete photo object', p.publicId, err.message);
         })
       )
+  );
+
+  const label = `${deleted.device?.brand || ''} ${deleted.device?.model || ''}`.trim() || 'a device';
+  await Promise.all(
+    bidders.map((userId) =>
+      notificationService
+        .notifyUser(userId, {
+          title: 'An auction you bid on was removed',
+          body: `${label} was removed and will not be sold.`,
+          type: NOTIFICATION_TYPE.AUCTION,
+          data: { auctionId: String(deleted._id), outcome: 'DELETED' },
+        })
+        .catch((err) => {
+          console.error('[Auction] delete notification failed', String(userId), err.message);
+        })
+    )
   );
 
   console.log(
@@ -719,6 +746,10 @@ const updateListing = async (auctionId, payload) => {
   EDITABLE.forEach((field) => {
     if (payload[field] !== undefined) auction[field] = payload[field];
   });
+
+  // A fetched report is the record of the battery; a typed value only stands in
+  // for a missing one.
+  if (auction.diagnosisReport) auction.manualBatteryHealthPercent = null;
 
   await auction.save();
 

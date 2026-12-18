@@ -350,7 +350,9 @@ const confirmS3Photo = asyncHandler(async (req, res) => {
 });
 
 const deleteListing = asyncHandler(async (req, res) => {
-  const data = await auctionAdminService.deleteListing(req.params.auctionId, req.admin._id);
+  const data = await auctionAdminService.deleteListing(req.params.auctionId, req.admin._id, {
+    allowLive: req.query.live === 'true',
+  });
 
   successResponse(res, httpStatus.OK, MESSAGES.AUCTION.LISTING_DELETED, data);
 });

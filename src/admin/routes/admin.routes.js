@@ -1004,7 +1004,13 @@ router.post(
  *       CANCELLED. Refused (409) for SOLD, LIVE, BUY_NOW_RESERVED and
  *       PAYMENT_PENDING, and for any listing with a PAID payment or a paid
  *       order. Deletes the listing, its bids, its unpaid orders and its stored
- *       photo objects; payment records are kept.
+ *       photo objects; payment records are kept. With ?live=true a LIVE
+ *       auction can be deleted too ("Delete bid" on the edit page); its
+ *       bidders are notified.
+ *     parameters:
+ *       - in: query
+ *         name: live
+ *         schema: { type: boolean }
  *     security: [{ bearerAuth: [] }]
  *     responses:
  *       200: { description: Listing deleted }
