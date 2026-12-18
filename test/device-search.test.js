@@ -35,23 +35,31 @@ describe('deviceSearchQuery', () => {
     expect(f.$or[0]['device.imei']).toBe('359793750614361');
   });
 
-  it('matches an IMEI prefix, with spaces or dashes allowed', () => {
+  it('matches IMEI digits from the first digit, with spaces or dashes allowed', () => {
+    expect(matches(deviceSearchQuery('3'), iphone15Plus)).toBe(true);
     expect(matches(deviceSearchQuery('3597937'), iphone15Plus)).toBe(true);
     expect(matches(deviceSearchQuery('3597 937'), iphone15Plus)).toBe(true);
+    expect(matches(deviceSearchQuery('614361'), iphone15Plus)).toBe(false); // not from the start
     expect(matches(deviceSearchQuery('3597937'), vivo)).toBe(false);
+  });
+
+  it('lets a bare number match a model number, but never storage', () => {
+    expect(matches(deviceSearchQuery('15'), iphone15Plus)).toBe(true); // model word
+    expect(matches(deviceSearchQuery('15'), iphone115)).toBe(false);
+    expect(matches(deviceSearchQuery('128'), vivo)).toBe(false); // 128 GB is not searched
   });
 
   it('matches the diagnosis-report IMEI too', () => {
     expect(matches(deviceSearchQuery('864604079000968'), vivo)).toBe(true);
   });
 
-  it('requires every word to match brand, model or storage, in any order', () => {
+  it('requires every word to match brand or model, in any order', () => {
     expect(matches(deviceSearchQuery('iphone 15 plus'), iphone15Plus)).toBe(true);
     expect(matches(deviceSearchQuery('apple 15 plus'), iphone15Plus)).toBe(true);
     expect(matches(deviceSearchQuery('PLUS iPhone'), iphone15Plus)).toBe(true);
     expect(matches(deviceSearchQuery('iphone 15 pro'), iphone15Plus)).toBe(false);
-    expect(matches(deviceSearchQuery('vivo v40 128'), vivo)).toBe(true);
-    expect(matches(deviceSearchQuery('vivo v40 128gb'), vivo)).toBe(true);
+    expect(matches(deviceSearchQuery('vivo v40'), vivo)).toBe(true);
+    expect(matches(deviceSearchQuery('vivo v40 128'), vivo)).toBe(false); // storage not searched
   });
 
   it('matches words at a word start only', () => {
