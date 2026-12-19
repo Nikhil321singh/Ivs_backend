@@ -5,6 +5,7 @@ const MESSAGES = require('../constants/messages');
 const auctionService = require('../services/auction.service');
 const bidService = require('../services/bid.service');
 const auctionPaymentService = require('../services/auctionPayment.service');
+const cartCheckoutService = require('../services/cartCheckout.service');
 const orderService = require('../services/order.service');
 
 const createAuction = asyncHandler(async (req, res) => {
@@ -142,6 +143,21 @@ const buyNow = asyncHandler(async (req, res) => {
   successResponse(res, httpStatus.CREATED, MESSAGES.AUCTION.BUY_NOW_SUCCESS, order);
 });
 
+const cartPreview = asyncHandler(async (req, res) => {
+  const data = await cartCheckoutService.preview(req.user.id, req.body.auctionIds);
+
+  successResponse(res, httpStatus.OK, MESSAGES.CART.PREVIEW_FETCHED, data);
+});
+
+const cartCheckout = asyncHandler(async (req, res) => {
+  const data = await cartCheckoutService.checkout(req.user.id, {
+    auctionIds: req.body.auctionIds,
+    shippingAddress: req.body.shippingAddress,
+  });
+
+  successResponse(res, httpStatus.CREATED, MESSAGES.CART.CHECKOUT_CREATED, data);
+});
+
 const myOrders = asyncHandler(async (req, res) => {
   const data = await orderService.getForBuyer(req.user.id, req.query);
 
@@ -169,6 +185,8 @@ module.exports = {
   myBids,
   createPaymentOrder,
   buyNow,
+  cartPreview,
+  cartCheckout,
   myOrders,
   getOrder,
 };

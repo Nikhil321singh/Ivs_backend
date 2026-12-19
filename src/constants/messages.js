@@ -237,6 +237,12 @@ module.exports = {
     INVALID_TRANSITION: 'That order cannot move to this status.',
     SETTLEMENT_FETCHED: 'Vendor settlement fetched successfully.',
   },
+  CART: {
+    PREVIEW_FETCHED: 'Cart preview fetched successfully.',
+    CHECKOUT_CREATED: 'Checkout order created successfully.',
+    NOTHING_PAYABLE: 'None of the items in your cart can be paid for right now.',
+    TOO_MANY_ITEMS: 'You can check out at most 20 items at a time.',
+  },
   BID: {
     PLACED: 'Bid placed successfully.',
     HISTORY_FETCHED: 'Bid history fetched successfully.',

@@ -100,10 +100,19 @@ const paymentSchema = new Schema(
     },
     // The auction being paid for. Only set when purpose is AUCTION — this is a
     // winning bidder paying the seller's price, not a purchase from us.
+    // Null on a cart checkout, which pays for several at once — see auctionIds.
     auctionId: {
       type: Schema.Types.ObjectId,
       ref: 'Auction',
       default: null,
+    },
+    // The auctions a cart checkout pays for in one Razorpay order (see
+    // auctions/checkout). Empty on every other payment, including a single-
+    // device auction win, which still uses `auctionId` above — so existing
+    // reads of `payment.auctionId` keep working unchanged.
+    auctionIds: {
+      type: [{ type: Schema.Types.ObjectId, ref: 'Auction' }],
+      default: [],
     },
     expiresAt: {
       type: Date,

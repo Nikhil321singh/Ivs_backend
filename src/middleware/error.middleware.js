@@ -9,11 +9,13 @@ const errorHandler = (err, req, res, next) => {
   let statusCode = httpStatus.INTERNAL_SERVER_ERROR;
   let message = MESSAGES.SERVER.INTERNAL_ERROR;
   let errors = [];
+  let code = null;
 
   if (err instanceof ApiError) {
     statusCode = err.statusCode;
     message = err.message;
     errors = err.errors;
+    code = err.code;
   } else if (err.name === 'ValidationError') {
     // Mongoose schema validation error
     statusCode = httpStatus.UNPROCESSABLE_ENTITY;
@@ -35,7 +37,7 @@ const errorHandler = (err, req, res, next) => {
     console.error(err);
   }
 
-  return errorResponse(res, statusCode, message, errors);
+  return errorResponse(res, statusCode, message, errors, code);
 };
 
 module.exports = errorHandler;

@@ -145,17 +145,17 @@ const creditForPayment = async (payment, { paymentId, signature, capturedAt = ne
       }
     }
 
-    // If an auction payment was marked PAID but completeSale failed on a
-    // previous attempt (DB timeout, network blip), the auction may still
-    // need completing. Retry it — completeSale uses atomic conditional
+    // If an auction payment was marked PAID but completeSale/completeCartSale
+    // failed on a previous attempt (DB timeout, network blip), the auction(s)
+    // may still need completing. Retry it — both use atomic conditional
     // updates, so a redundant call is a safe no-op.
-    if (
-      existing?.status === PAYMENT_STATUS.PAID &&
-      existing?.purpose === PAYMENT_PURPOSE.AUCTION &&
-      existing?.auctionId
-    ) {
+    if (existing?.status === PAYMENT_STATUS.PAID && existing?.purpose === PAYMENT_PURPOSE.AUCTION) {
       try {
-        await auctionSale.completeSale(existing);
+        if (existing.auctionIds?.length) {
+          await auctionSale.completeCartSale(existing);
+        } else if (existing.auctionId) {
+          await auctionSale.completeSale(existing);
+        }
       } catch (err) {
         console.error('[Payment] completeSale retry failed for', String(existing._id), err.message);
       }
@@ -165,8 +165,14 @@ const creditForPayment = async (payment, { paymentId, signature, capturedAt = ne
 
   if (claimed.purpose === PAYMENT_PURPOSE.AUCTION) {
     // A sale between two users. Nothing is credited to anyone's balance — the
-    // auction simply becomes SOLD, and both sides are told.
-    await auctionSale.completeSale(claimed, { capturedAt });
+    // auction(s) simply become SOLD, and everyone involved is told. A cart
+    // checkout carries `auctionIds` (several devices, one payment); a
+    // single-device win still carries `auctionId`.
+    if (claimed.auctionIds?.length) {
+      await auctionSale.completeCartSale(claimed);
+    } else {
+      await auctionSale.completeSale(claimed, { capturedAt });
+    }
     return claimed;
   }
 
@@ -271,7 +277,17 @@ const verifyPayment = async (userId, { orderId, paymentId, signature }) => {
   }
 
   if (updated.purpose === PAYMENT_PURPOSE.AUCTION) {
-    // Nothing was credited to a balance — the useful answer is the sale itself.
+    // Nothing was credited to a balance — the useful answer is the sale(s)
+    // themselves. A cart checkout paid for several devices at once; a
+    // single-device win still returns the one `auction` shape clients expect.
+    if (updated.auctionIds?.length) {
+      const auctions = await Auction.find({ _id: { $in: updated.auctionIds } }).lean();
+      return {
+        payment: updated,
+        auctions: auctions.map((a) => ({ id: String(a._id), status: a.status })),
+      };
+    }
+
     const auction = await Auction.findById(updated.auctionId).lean();
     return {
       payment: updated,

@@ -17,6 +17,8 @@ const {
   myBidsValidator,
   payAuctionValidator,
   buyNowValidator,
+  cartPreviewValidator,
+  cartCheckoutValidator,
 } = require('../validators/auction.validator');
 
 const router = express.Router();
@@ -96,6 +98,83 @@ router.get(
  *       200: { description: Your bids fetched successfully }
  */
 router.get('/my/bids', authenticate, myBidsValidator, validateRequest, auctionController.myBids);
+
+/**
+ * @openapi
+ * /auctions/checkout/preview:
+ *   post:
+ *     tags: [Auctions]
+ *     summary: Revalidate a cart of auction wins before paying, with no charge and no lock
+ *     description: >
+ *       For each auctionId: still payable, or dropped with a reason
+ *       (EXPIRED, REASSIGNED, NOT_PAYABLE). Buy Now wins are never part of
+ *       this — only devices won by bidding and not yet paid for.
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [auctionIds]
+ *             properties:
+ *               auctionIds:
+ *                 type: array
+ *                 items: { type: string }
+ *     responses:
+ *       200: { description: Cart preview fetched successfully }
+ */
+router.post(
+  '/checkout/preview',
+  authenticate,
+  requireKyc,
+  cartPreviewValidator,
+  validateRequest,
+  auctionController.cartPreview
+);
+
+/**
+ * @openapi
+ * /auctions/checkout:
+ *   post:
+ *     tags: [Auctions]
+ *     summary: Pay for several auction wins in one Razorpay checkout
+ *     description: >
+ *       Revalidates every item server-side (same checks as preview) before
+ *       creating the Razorpay order; anything no longer payable is dropped and
+ *       excluded from the charge, never silently included. One shipping
+ *       address covers every device in the cart. Capped at 20 items
+ *       (400 CART_TOO_MANY); if nothing in the set is payable, nothing is
+ *       charged (400 CART_NOTHING_PAYABLE). Returns the same checkout payload
+ *       shape as the single-device /pay endpoint — open it with the existing
+ *       Razorpay integration and verify with POST /wallet/topup/verify.
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [auctionIds, shippingAddress]
+ *             properties:
+ *               auctionIds:
+ *                 type: array
+ *                 items: { type: string }
+ *               shippingAddress:
+ *                 type: object
+ *                 description: name, phone, line1, city, state, pincode required; line2 and landmark optional.
+ *     responses:
+ *       201: { description: Checkout order created; open Razorpay Checkout }
+ *       400: { description: CART_TOO_MANY (more than 20 items) or CART_NOTHING_PAYABLE (nothing left to charge) }
+ */
+router.post(
+  '/checkout',
+  authenticate,
+  requireKyc,
+  cartCheckoutValidator,
+  validateRequest,
+  auctionController.cartCheckout
+);
 
 /* ------------------------------------------------------------------ *
  * Browsing
