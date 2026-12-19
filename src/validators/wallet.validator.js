@@ -16,4 +16,16 @@ const verifyPaymentValidator = [
   body('signature').trim().notEmpty().withMessage('signature is required.'),
 ];
 
-module.exports = { topupOrderValidator, verifyPaymentValidator };
+// The StoreKit 2 signed transaction (JWS). Not .trim()'d — a JWS is three
+// base64url segments joined by dots and carries no surrounding whitespace, and
+// trimming would be the wrong fix if it ever did.
+const verifyAppleTopupValidator = [
+  body('signedTransaction')
+    .notEmpty()
+    .withMessage('signedTransaction is required.')
+    .bail()
+    .isString()
+    .withMessage('signedTransaction must be a string.'),
+];
+
+module.exports = { topupOrderValidator, verifyPaymentValidator, verifyAppleTopupValidator };

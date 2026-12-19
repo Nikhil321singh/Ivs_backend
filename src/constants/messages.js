@@ -126,6 +126,9 @@ module.exports = {
     MAX_AMOUNT: 'Top-up amount is above the maximum allowed.',
     CALLBACK_FAILED: 'The payment did not go through.',
     TOPUP_DISABLED: 'Wallet top-ups are no longer available. Please buy a plan instead.',
+    APPLE_UNKNOWN_PRODUCT: 'This purchase refers to an unknown product.',
+    APPLE_REVOKED: 'This purchase has been revoked and cannot be credited.',
+    APPLE_ALREADY_USED: 'This purchase has already been used by another account.',
   },
   ENTITLEMENT: {
     FETCHED: 'Credits fetched successfully.',

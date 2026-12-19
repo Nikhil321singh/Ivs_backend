@@ -2,7 +2,11 @@ const express = require('express');
 const walletController = require('../controllers/wallet.controller');
 const authenticate = require('../middleware/auth.middleware');
 const validateRequest = require('../middleware/validateRequest.middleware');
-const { topupOrderValidator, verifyPaymentValidator } = require('../validators/wallet.validator');
+const {
+  topupOrderValidator,
+  verifyPaymentValidator,
+  verifyAppleTopupValidator,
+} = require('../validators/wallet.validator');
 
 const router = express.Router();
 
@@ -90,6 +94,80 @@ router.post('/topup/order', authenticate, topupOrderValidator, validateRequest, 
  *       404: { description: Order not found }
  */
 router.post('/topup/verify', authenticate, verifyPaymentValidator, validateRequest, walletController.verifyPayment);
+
+/**
+ * @openapi
+ * /wallet/topup/apple/verify:
+ *   post:
+ *     tags: [Wallet]
+ *     summary: Verify an Apple In-App Purchase (StoreKit 2) and credit tokens (iOS)
+ *     description: >
+ *       iOS sells wallet tokens through In-App Purchase (App Store guideline
+ *       3.1.1), not Razorpay. The app buys a consumable with StoreKit 2 and
+ *       posts the signed transaction (JWS) here; the server owns the product →
+ *       token mapping and credits the mapped tokens exactly once. Fully
+ *       idempotent — the app finishes the StoreKit purchase only after this
+ *       succeeds and retries on every launch until then. A replay by the same
+ *       user returns 200 with the current balance; the same transaction from a
+ *       different account returns 409; a forged/invalid JWS, unknown product, or
+ *       revoked transaction returns 400.
+ *     security: [{ bearerAuth: [] }]
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [signedTransaction]
+ *             properties:
+ *               signedTransaction:
+ *                 type: string
+ *                 description: The StoreKit 2 signed transaction JWS.
+ *     responses:
+ *       200: { description: Purchase verified and tokens credited (or already credited) }
+ *       400: { description: Invalid transaction, unknown product, or revoked purchase }
+ *       409: { description: This transaction has already been used by another account }
+ */
+router.post(
+  '/topup/apple/verify',
+  authenticate,
+  verifyAppleTopupValidator,
+  validateRequest,
+  walletController.verifyApplePayment
+);
+
+/**
+ * @openapi
+ * /wallet/webhook/apple:
+ *   post:
+ *     tags: [Wallet]
+ *     summary: App Store Server Notifications V2 (Apple refunds) — not called by the app
+ *     description: >
+ *       Public endpoint Apple calls server-to-server. The signed payload (JWS)
+ *       authenticates itself, so there is no bearer token and no raw-body parser
+ *       (unlike the Razorpay webhook). On a REFUND notification the matching
+ *       top-up is flipped to REFUNDED and the tokens are clawed back (never
+ *       below a zero balance). Every other notification type is acknowledged and
+ *       ignored. Replies 200 to everything except an invalid signature (→ 400),
+ *       because Apple retries anything that is not 200. Paste this URL into App
+ *       Store Connect → App Information → App Store Server Notifications (V2),
+ *       for both the Production and Sandbox URLs.
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required: [signedPayload]
+ *             properties:
+ *               signedPayload:
+ *                 type: string
+ *                 description: The App Store Server Notification V2 signed payload (JWS).
+ *     responses:
+ *       200: { description: Notification processed (refund applied, or event ignored) }
+ *       400: { description: Invalid signature }
+ */
+router.post('/webhook/apple', walletController.handleAppleWebhook);
 
 /**
  * @openapi

@@ -3,6 +3,7 @@ const Auction = require('../models/Auction.model');
 const vendorPaymentService = require('./vendorPayment.service');
 const auctionCloser = require('./auctionCloser.service');
 const razorpay = require('./providers/razorpayProvider');
+const appleProvider = require('./providers/appleProvider');
 const walletService = require('./wallet.service');
 const entitlementService = require('./entitlement.service');
 const auctionSale = require('./auctionSale.service');
@@ -11,7 +12,14 @@ const PRICING = require('../constants/pricing');
 const settingsService = require('./settings.service');
 const { SETTING_KEYS } = require('../constants/settings');
 const { BILLING_MODE } = require('../constants/entitlementEnums');
-const { PAYMENT_STATUS, TXN_REASON, TXN_REF_TYPE } = require('../constants/walletEnums');
+const {
+  PAYMENT_STATUS,
+  PAYMENT_PROVIDER,
+  TXN_REASON,
+  TXN_REF_TYPE,
+} = require('../constants/walletEnums');
+const { NotificationTypeV2 } = require('@apple/app-store-server-library');
+const { APPLE_PRODUCT_TOKENS } = require('../constants/applePricing');
 const { ORDER_SOURCE } = require('../constants/auctionEnums');
 const {
   PAYMENT_PURPOSE,
@@ -320,9 +328,244 @@ const handleWebhook = async (rawBody, signature) => {
   return { event: event.event };
 };
 
+/* ------------------------------------------------------------------------- *
+ * Apple In-App Purchase (StoreKit 2) wallet top-ups — iOS only.
+ *
+ * Unlike Razorpay, there is no "create order" step: the app has already been
+ * charged by Apple by the time it calls us, so we always credit (no
+ * BILLING_MODE gate) and the only job here is to verify the signed transaction
+ * and credit the mapped tokens EXACTLY ONCE. The app marks the StoreKit
+ * purchase finished only after we succeed and retries on every launch until
+ * then, so these handlers must be strictly idempotent.
+ * ------------------------------------------------------------------------- */
+
+/**
+ * Flips an Apple top-up Payment CREATED → PAID and credits its tokens exactly
+ * once, mirroring creditForPayment's TOPUP branch. The atomic status flip plus
+ * the wallet idempotencyKey mean a replay (or a concurrent duplicate request)
+ * credits nothing a second time.
+ */
+const creditForAppleTopup = async (payment) => {
+  const claimed = await Payment.findOneAndUpdate(
+    { _id: payment._id, status: PAYMENT_STATUS.CREATED },
+    { status: PAYMENT_STATUS.PAID },
+    { new: true }
+  );
+
+  // Already PAID by a previous (or racing) request — nothing more to do.
+  if (!claimed) return Payment.findById(payment._id);
+
+  const txn = await walletService.credit(claimed.userId, claimed.tokens, {
+    reason: TXN_REASON.TOPUP,
+    referenceType: TXN_REF_TYPE.PAYMENT,
+    referenceId: claimed._id,
+    idempotencyKey: `apple-${claimed.appleTransactionId}`,
+    metadata: {
+      appleTransactionId: claimed.appleTransactionId,
+      appleProductId: claimed.appleProductId,
+      appleEnvironment: claimed.appleEnvironment,
+    },
+  });
+
+  claimed.creditTxnId = txn._id;
+  await claimed.save();
+
+  // First successful top-up unlocks any pending referral reward — same as a
+  // Razorpay top-up. Non-fatal: a payout hiccup must never fail the credit.
+  try {
+    await referralService.maybeRewardReferral(claimed.userId);
+  } catch (err) {
+    console.error('[Payment] apple referral reward failed for', String(claimed._id), err.message);
+  }
+
+  return claimed;
+};
+
+/**
+ * Verifies a StoreKit 2 signed transaction and credits the mapped tokens.
+ *
+ * Idempotency contract the iOS app relies on:
+ *  - a replay by the SAME user → success with the current balance, credited once
+ *  - the same transaction by a DIFFERENT user → 409 (never credited to them)
+ *  - a forged/invalid JWS, unknown product, or revoked transaction → 400
+ * The app treats 200 and 409 as "done" and anything else as "retry later", so
+ * only genuine server faults may surface as 5xx.
+ */
+const verifyAppleTopup = async (userId, signedTransaction) => {
+  if (!appleProvider.isConfigured()) {
+    throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, MESSAGES.PAYMENT.NOT_CONFIGURED);
+  }
+
+  // An unverifiable JWS is a client/forgery problem, not a server fault → 400.
+  let verified;
+  try {
+    verified = await appleProvider.verifyTransaction(signedTransaction);
+  } catch (err) {
+    console.error('[Payment] apple transaction verification failed', err.message);
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYMENT.SIGNATURE_INVALID);
+  }
+
+  const { payload, environment } = verified;
+
+  // A revoked transaction (refunded/charged-back before it ever reached us)
+  // must not be credited.
+  if (payload.revocationDate) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYMENT.APPLE_REVOKED);
+  }
+
+  // The server owns the product → token mapping; the client's token count is
+  // never trusted. An id we don't sell is a 400.
+  const tokens = APPLE_PRODUCT_TOKENS[payload.productId];
+  if (!tokens) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYMENT.APPLE_UNKNOWN_PRODUCT);
+  }
+
+  const transactionId = String(payload.transactionId);
+  // Apple's `price` is in milli-units of the storefront currency; amountPaise
+  // is price / 10. Older transactions may omit price entirely → record 0.
+  const amountPaise = payload.price != null ? Math.round(payload.price / 10) : 0;
+
+  let payment = await Payment.findOne({ appleTransactionId: transactionId });
+  if (!payment) {
+    try {
+      payment = await Payment.create({
+        userId,
+        provider: PAYMENT_PROVIDER.APPLE,
+        appleTransactionId: transactionId,
+        appleOriginalTransactionId: payload.originalTransactionId
+          ? String(payload.originalTransactionId)
+          : null,
+        appleProductId: payload.productId,
+        appleEnvironment: environment,
+        amountPaise,
+        currency: payload.currency || 'INR',
+        tokens,
+        notes: { appleTransactionId: transactionId },
+      });
+    } catch (err) {
+      // Lost a create race with a concurrent identical request — re-read the
+      // row the winner inserted and carry on with the shared idempotent path.
+      if (err.code === 11000) {
+        payment = await Payment.findOne({ appleTransactionId: transactionId });
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  // The transaction belongs to someone else's account. StoreKit transaction ids
+  // are globally unique, so this is a replay against a different user → 409.
+  if (String(payment.userId) !== String(userId)) {
+    throw new ApiError(httpStatus.CONFLICT, MESSAGES.PAYMENT.APPLE_ALREADY_USED);
+  }
+
+  const credited = await creditForAppleTopup(payment);
+
+  return {
+    balance: await walletService.getBalance(userId),
+    tokens: credited.tokens,
+    transactionId,
+  };
+};
+
+/**
+ * App Store Server Notifications V2 (source of truth for refunds). The JWS
+ * authenticates itself, so there is no raw-body parser and no shared secret —
+ * verification is the signature check. Returns quickly for everything that is
+ * not a REFUND; Apple retries anything that is not answered 200, so only an
+ * invalid signature is allowed to surface as an error (→ 400).
+ *
+ * On REFUND we atomically flip the matching Payment PAID → REFUNDED and claw
+ * back min(current balance, tokens) with APPLE_REFUND. The flip makes replays a
+ * no-op (a second notification finds no PAID row), and clamping to the balance
+ * means a user who already spent the tokens never goes negative — any shortfall
+ * is logged, not forced onto the ledger.
+ */
+const handleAppleWebhook = async (signedPayload) => {
+  let verified;
+  try {
+    verified = await appleProvider.verifyNotification(signedPayload);
+  } catch (err) {
+    console.error('[Payment] apple notification verification failed', err.message);
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYMENT.SIGNATURE_INVALID);
+  }
+
+  const { payload, environment } = verified;
+
+  // Everything except a refund is ignored — acknowledged so Apple stops retrying.
+  if (payload.notificationType !== NotificationTypeV2.REFUND) {
+    return { notificationType: payload.notificationType, handled: false };
+  }
+
+  const signedTransactionInfo = payload.data?.signedTransactionInfo;
+  if (!signedTransactionInfo) {
+    console.error('[Payment] apple REFUND notification had no signedTransactionInfo');
+    return { notificationType: payload.notificationType, handled: false };
+  }
+
+  // The embedded transaction is already authenticated by the notification's own
+  // chain; decode it in the environment the notification matched. A decode
+  // failure here is logged and acknowledged (200) rather than thrown — only the
+  // notification signature governs the status code.
+  let txPayload;
+  try {
+    txPayload = await appleProvider.decodeTransaction(signedTransactionInfo, environment);
+  } catch (err) {
+    console.error('[Payment] apple REFUND transaction decode failed', err.message);
+    return { notificationType: payload.notificationType, handled: false };
+  }
+
+  const transactionId = String(txPayload.transactionId);
+
+  // Atomic PAID → REFUNDED: whichever notification arrives first does the work,
+  // replays find nothing to flip and become no-ops.
+  const payment = await Payment.findOneAndUpdate(
+    { appleTransactionId: transactionId, status: PAYMENT_STATUS.PAID },
+    { status: PAYMENT_STATUS.REFUNDED },
+    { new: true }
+  );
+
+  if (!payment) {
+    // Unknown transaction, or already refunded — either way, nothing to debit.
+    return { notificationType: payload.notificationType, handled: false };
+  }
+
+  const balance = await walletService.getBalance(payment.userId);
+  const toDebit = Math.min(balance, payment.tokens);
+
+  if (toDebit > 0) {
+    try {
+      await walletService.debit(payment.userId, toDebit, {
+        reason: TXN_REASON.APPLE_REFUND,
+        referenceType: TXN_REF_TYPE.PAYMENT,
+        referenceId: payment._id,
+        idempotencyKey: `apple-refund-${transactionId}`,
+        metadata: { appleTransactionId: transactionId, refundedTokens: payment.tokens },
+      });
+    } catch (err) {
+      // A racing spend can make the balance drop below toDebit between the read
+      // and the conditional decrement. Log and acknowledge — never 5xx a webhook.
+      console.error('[Payment] apple refund debit failed for', String(payment._id), err.message);
+    }
+  }
+
+  if (toDebit < payment.tokens) {
+    // The user had already spent some/all of the refunded tokens; we never pull
+    // the balance negative, so the gap is a write-off we surface for reconciliation.
+    console.error(
+      `[Payment] apple refund shortfall on ${String(payment._id)}: refunded ${payment.tokens} tokens, ` +
+        `only ${toDebit} were available to claw back (${payment.tokens - toDebit} already spent)`
+    );
+  }
+
+  return { notificationType: payload.notificationType, handled: true, debited: toDebit };
+};
+
 module.exports = {
   createTopupOrder,
   handleCheckoutCallback,
   verifyPayment,
   handleWebhook,
+  verifyAppleTopup,
+  handleAppleWebhook,
 };

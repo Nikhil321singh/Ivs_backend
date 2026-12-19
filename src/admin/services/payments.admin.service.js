@@ -18,7 +18,7 @@ const WalletTransaction = require('../../models/WalletTransaction.model');
 const EntitlementTransaction = require('../../models/EntitlementTransaction.model');
 const User = require('../../models/User.model');
 const Vendor = require('../../models/Vendor.model');
-const { PAYMENT_STATUS, TXN_REASON } = require('../../constants/walletEnums');
+const { PAYMENT_STATUS, PAYMENT_PROVIDER, TXN_REASON } = require('../../constants/walletEnums');
 const { PAYMENT_PURPOSE, ENTITLEMENT_REASON } = require('../../constants/entitlementEnums');
 
 const humanize = (s) =>
@@ -45,6 +45,7 @@ const WALLET_REASON_LABEL = {
   [TXN_REASON.WELCOME_BONUS]: 'Welcome bonus',
   [TXN_REASON.SIGNUP_BONUS]: 'Signup bonus',
   [TXN_REASON.REFUND]: 'Refund (tokens)',
+  [TXN_REASON.APPLE_REFUND]: 'Apple refund (tokens clawed back)',
   [TXN_REASON.ADJUSTMENT]: 'Adjustment (tokens)',
 };
 const CREDIT_REASON_LABEL = {
@@ -217,13 +218,15 @@ const categoryOf = (r) => {
 const groupOf = (r) =>
   r.kind === 'PAYMENT' || r.kind === 'VENDOR_PAYMENT' ? 'CASH' : r.kind === 'WALLET' ? 'WALLET' : 'CREDIT';
 
-// How the money arrived. Razorpay captures carry a `pay_…` id; an offline/manual
-// payment (IMPS, local cash) is recorded with the bank UTR instead, so the id
-// shape is the tell. Feature spend has no gateway.
+// How the money arrived. An Apple IAP row carries no Razorpay id at all, so it
+// is keyed off the provider first. Otherwise Razorpay captures carry a `pay_…`
+// id; an offline/manual payment (IMPS, local cash) is recorded with the bank UTR
+// instead, so the id shape is the tell. Feature spend has no gateway.
 // shortcut: derives Razorpay-vs-bank from the id, not Razorpay's own `method`
 // (UPI/card/netbanking) which we don't store yet — capture entity.method on the
 // webhook to show the exact instrument.
 const methodOf = (r) => {
+  if (r.provider === PAYMENT_PROVIDER.APPLE) return 'Apple IAP';
   if (!r.razorpayPaymentId) return null;
   return /^pay_/.test(r.razorpayPaymentId) ? 'Razorpay' : 'Bank / IMPS';
 };
@@ -295,6 +298,7 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
         unit: 'INR',
         amount: '$amountPaise',
         status: '$status',
+        provider: { $ifNull: ['$provider', PAYMENT_PROVIDER.RAZORPAY] },
         razorpayOrderId: '$razorpayOrderId',
         razorpayPaymentId: '$razorpayPaymentId',
         userId: '$userId',
@@ -318,6 +322,7 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
               unit: 'INR',
               amount: '$amountPaise',
               status: '$status',
+              provider: { $ifNull: ['$provider', PAYMENT_PROVIDER.RAZORPAY] },
               razorpayOrderId: '$razorpayOrderId',
               razorpayPaymentId: '$razorpayPaymentId',
               userId: null,
@@ -344,6 +349,7 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
               unit: 'TOKENS',
               amount: '$amount',
               status: null,
+              provider: null,
               razorpayOrderId: null,
               razorpayPaymentId: null,
               userId: '$userId',
@@ -370,6 +376,7 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
               unit: 'CREDITS',
               amount: '$amount',
               status: null,
+              provider: null,
               razorpayOrderId: null,
               razorpayPaymentId: null,
               userId: '$userId',
@@ -434,6 +441,7 @@ const listPaymentsDetailed = async ({ page, limit, group = null, status = null, 
               unit: 1,
               amount: 1,
               status: 1,
+              provider: 1,
               razorpayOrderId: 1,
               razorpayPaymentId: 1,
               user: {

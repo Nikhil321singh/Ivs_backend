@@ -49,6 +49,12 @@ process.env.RAZORPAY_KEY_SECRET = 'test-razorpay-secret';
 process.env.RAZORPAY_WEBHOOK_SECRET = 'test-webhook-secret';
 process.env.RAZORPAY_API_BASE_URL = 'https://api.razorpay.com/v1';
 
+// Apple IAP. The verifier is mocked in the specs (nothing reaches Apple), but
+// these let config/env.js build a sane `apple` block for the provider unit test.
+process.env.APPLE_BUNDLE_ID = 'com.grest.grestpartners';
+process.env.APPLE_APP_ID = '1234567890';
+process.env.APPLE_ROOT_CERT_DIR = 'certs/apple';
+
 process.env.CLOUDINARY_CLOUD_NAME = 'test-cloud';
 process.env.CLOUDINARY_API_KEY = 'test-cloud-key';
 process.env.CLOUDINARY_API_SECRET = 'test-cloud-secret';
