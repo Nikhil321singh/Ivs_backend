@@ -16,9 +16,17 @@ const { SETTING_KEYS } = require('../../constants/settings');
 const notificationService = require('../../services/notification.service');
 const auctionCloser = require('../../services/auctionCloser.service');
 const { NOTIFICATION_TYPE } = require('../../constants/notification');
-const { AUCTION_STATUS, BID_STATUS, CLOSED_STATUSES, SELLER_TYPE } = require('../../constants/auctionEnums');
+const {
+  AUCTION_STATUS,
+  BID_STATUS,
+  CLOSED_STATUSES,
+  SELLER_TYPE,
+  FULFILMENT_STATUS,
+} = require('../../constants/auctionEnums');
 const { PAYMENT_STATUS } = require('../../constants/walletEnums');
 const ApiError = require('../../utils/apiError');
+const { deviceSearchQuery } = require('../../utils/deviceSearch');
+const { dateRangeFilter, dateSort } = require('../../utils/listFilters');
 const httpStatus = require('../../constants/httpStatus');
 const MESSAGES = require('../../constants/messages');
 
@@ -41,23 +49,29 @@ const paginate = ({ page = 1, limit = 20 }) => {
   return { safePage, safeLimit, skip: (safePage - 1) * safeLimit };
 };
 
-const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** Every auction, filterable. Includes drafts, which customers never see. */
-const listAuctions = async ({ page, limit, status = null, sellerId = null, search = null } = {}) => {
+const listAuctions = async ({
+  page,
+  limit,
+  status = null,
+  sellerId = null,
+  search = null,
+  from = null,
+  to = null,
+  sort = 'newest',
+} = {}) => {
   const { safePage, safeLimit, skip } = paginate({ page, limit });
 
-  const query = {};
+  const query = { ...dateRangeFilter('endAt', from, to) };
   if (status) query.status = { $in: String(status).split(',').map((s) => s.trim()) };
   if (sellerId) query.sellerId = sellerId;
-  if (search) {
-    const rx = new RegExp(escapeRegex(search), 'i');
-    query.$or = [{ 'device.brand': rx }, { 'device.model': rx }, { 'device.imei': rx }];
-  }
+  const deviceFilter = deviceSearchQuery(search);
+  if (deviceFilter) Object.assign(query, deviceFilter);
 
   const [items, total] = await Promise.all([
     Auction.find(query)
-      .sort({ createdAt: -1 })
+      .sort(dateSort('endAt', sort))
       .skip(skip)
       .limit(safeLimit)
       .populate('sellerId', 'name mobile userType')
@@ -351,6 +365,8 @@ const createListing = async (payload, adminId) => {
     condition: payload.condition,
     conditionNotes: payload.conditionNotes || null,
     diagnosisReport,
+    // The report wins over a typed battery reading.
+    manualBatteryHealthPercent: diagnosisReport ? null : payload.manualBatteryHealthPercent ?? null,
     photos: payload.photos || [],
     startPricePaise: payload.startPricePaise,
     bidIncrementPaise: payload.bidIncrementPaise,
@@ -369,6 +385,7 @@ const EDITABLE = [
   'condition',
   'conditionNotes',
   'diagnosisReport',
+  'manualBatteryHealthPercent',
   'photos',
   'startPricePaise',
   'bidIncrementPaise',
@@ -548,8 +565,11 @@ const removePhoto = async (auctionId, photoId) => {
  * settlement recorded against it. Soonest-to-lapse first; reservations held
  * for a pending NEFT (no deadline) come last.
  */
-const listReservedBuyNow = async () => {
-  const auctions = await Auction.find({ status: AUCTION_STATUS.BUY_NOW_RESERVED })
+const listReservedBuyNow = async ({ search = null } = {}) => {
+  const auctions = await Auction.find({
+    status: AUCTION_STATUS.BUY_NOW_RESERVED,
+    ...(deviceSearchQuery(search) || {}),
+  })
     .populate('winnerId', 'name mobile countryCode companyName')
     .populate('sellerId', 'name mobile companyName')
     .lean();
@@ -635,10 +655,14 @@ const DELETABLE_STATUSES = Object.freeze([
  * The delete is conditional on the status, in one atomic step, so a listing
  * that goes live or into checkout at the same moment is never deleted.
  */
-const deleteListing = async (auctionId, adminId) => {
+const deleteListing = async (auctionId, adminId, { allowLive = false } = {}) => {
+  // "Delete bid" on the Edit live listing page may also remove a LIVE auction,
+  // bids and all. Never BUY_NOW_RESERVED / PAYMENT_PENDING: a buyer is paying.
+  const deletable = allowLive ? [...DELETABLE_STATUSES, AUCTION_STATUS.LIVE] : DELETABLE_STATUSES;
+
   const auction = await Auction.findById(auctionId).select('status').lean();
   if (!auction) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
-  if (!DELETABLE_STATUSES.includes(auction.status)) {
+  if (!deletable.includes(auction.status)) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_DELETABLE);
   }
 
@@ -648,12 +672,16 @@ const deleteListing = async (auctionId, adminId) => {
   ]);
   if (paidPayment || paidOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.HAS_PAYMENT);
 
-  const deleted = await Auction.findOneAndDelete({ _id: auctionId, status: { $in: DELETABLE_STATUSES } });
+  const deleted = await Auction.findOneAndDelete({ _id: auctionId, status: { $in: deletable } });
   if (!deleted) {
     const stillThere = await Auction.exists({ _id: auctionId });
     if (!stillThere) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.AUCTION.NOT_FOUND);
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NOT_DELETABLE);
   }
+
+  // Bidders on a live auction are told it is gone — read before the bids are.
+  const bidders =
+    deleted.status === AUCTION_STATUS.LIVE ? await Bid.distinct('bidderId', { auctionId: deleted._id }) : [];
 
   const [bids, orders] = await Promise.all([
     Bid.deleteMany({ auctionId: deleted._id }),
@@ -670,6 +698,22 @@ const deleteListing = async (auctionId, adminId) => {
           console.error('[Auction] failed to delete photo object', p.publicId, err.message);
         })
       )
+  );
+
+  const label = `${deleted.device?.brand || ''} ${deleted.device?.model || ''}`.trim() || 'a device';
+  await Promise.all(
+    bidders.map((userId) =>
+      notificationService
+        .notifyUser(userId, {
+          title: 'An auction you bid on was removed',
+          body: `${label} was removed and will not be sold.`,
+          type: NOTIFICATION_TYPE.AUCTION,
+          data: { auctionId: String(deleted._id), outcome: 'DELETED' },
+        })
+        .catch((err) => {
+          console.error('[Auction] delete notification failed', String(userId), err.message);
+        })
+    )
   );
 
   console.log(
@@ -702,6 +746,10 @@ const updateListing = async (auctionId, payload) => {
   EDITABLE.forEach((field) => {
     if (payload[field] !== undefined) auction[field] = payload[field];
   });
+
+  // A fetched report is the record of the battery; a typed value only stands in
+  // for a missing one.
+  if (auction.diagnosisReport) auction.manualBatteryHealthPercent = null;
 
   await auction.save();
 
@@ -1060,10 +1108,18 @@ const rebid = async (auctionId, adminId) => {
   }
 
   // Never discard a round that took money. soldAt/paymentId should already be
-  // unset in these states, but any Order or Payment row is a hard stop.
+  // unset in these states. A paid or still-open order, or a payment that
+  // captured (even if since refunded), is a hard stop. An abandoned Buy Now —
+  // its order CANCELLED unpaid, its payment never captured — is not.
   const [orders, payments] = await Promise.all([
-    Order.countDocuments({ auctionId: source._id }),
-    Payment.countDocuments({ auctionId: source._id }),
+    Order.countDocuments({
+      auctionId: source._id,
+      $or: [{ paidAt: { $ne: null } }, { fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED } }],
+    }),
+    Payment.countDocuments({
+      auctionId: source._id,
+      status: { $in: [PAYMENT_STATUS.PAID, PAYMENT_STATUS.REFUNDED] },
+    }),
   ]);
   if (source.soldAt || source.paymentId || orders > 0 || payments > 0) {
     throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.REBID_HAS_PAYMENTS);

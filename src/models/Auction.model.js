@@ -86,6 +86,9 @@ const auctionSchema = new Schema(
       required: true,
     },
     conditionNotes: { type: String, default: null, trim: true },
+    // Battery health (%) typed by an operator when no diagnosis report could be
+    // fetched. Cleared whenever a report is attached — the report wins.
+    manualBatteryHealthPercent: { type: Number, min: 1, max: 100, default: null },
     photos: { type: [photoSchema], default: [] },
 
     // Snapshot of the Grest diagnostic report as run through the external c2b
@@ -267,6 +270,8 @@ auctionSchema.index({ status: 1, endAt: 1, startAt: 1 });
 auctionSchema.index({ sellerId: 1, status: 1, createdAt: -1 });
 // Brand is the headline filter; paired with status so it stays selective.
 auctionSchema.index({ status: 1, 'device.brand': 1 });
+// Admin search by IMEI (exact or anchored prefix) across every status.
+auctionSchema.index({ 'device.imei': 1 });
 // The payment-expiry sweep.
 auctionSchema.index({ status: 1, paymentDueAt: 1 });
 

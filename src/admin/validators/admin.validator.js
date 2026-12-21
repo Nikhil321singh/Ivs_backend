@@ -298,6 +298,11 @@ const createListingValidator = [
     .isIn(Object.values(DEVICE_CONDITION))
     .withMessage(`condition must be one of: ${Object.values(DEVICE_CONDITION).join(', ')}.`),
   body('conditionNotes').optional({ nullable: true }).trim().isLength({ max: 2000 }),
+  body('manualBatteryHealthPercent')
+    .optional({ nullable: true })
+    .isInt({ min: 1, max: 100 })
+    .withMessage('Enter a number from 1 to 100.')
+    .toInt(),
   body('photos').optional().isArray(),
   body('photos.*.url').optional().isString().trim().notEmpty(),
   body('photos.*.publicId').optional().isString().trim().notEmpty(),
@@ -328,6 +333,11 @@ const updateListingValidator = [
   body('device.model').optional().trim().notEmpty().isLength({ max: 120 }),
   body('condition').optional().isIn(Object.values(DEVICE_CONDITION)),
   body('conditionNotes').optional({ nullable: true }).trim().isLength({ max: 2000 }),
+  body('manualBatteryHealthPercent')
+    .optional({ nullable: true })
+    .isInt({ min: 1, max: 100 })
+    .withMessage('Enter a number from 1 to 100.')
+    .toInt(),
   body('photos').optional().isArray(),
   body('startPricePaise').optional().isInt({ min: 0 }).toInt(),
   body('bidIncrementPaise').optional().isInt({ min: 1 }).toInt(),
