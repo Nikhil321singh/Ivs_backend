@@ -148,6 +148,14 @@ const releaseBuyNowReservation = async ({ auctionId, buyerId, paymentId = null }
   return released;
 };
 
+/** The auction, if this very payment already bought it. */
+const soldTo = (payment) =>
+  Auction.findOne({
+    _id: payment.auctionId,
+    status: AUCTION_STATUS.SOLD,
+    paymentId: payment._id,
+  });
+
 /**
  * Completes the sale after capture. New Buy Now checkouts must still own the
  * exact reservation; pre-reservation payments retain the legacy settlement path.
@@ -163,6 +171,14 @@ const releaseBuyNowReservation = async ({ auctionId, buyerId, paymentId = null }
  */
 const completeSale = async (payment, { capturedAt = new Date() } = {}) => {
   if (!payment.auctionId) return null;
+
+  const already = await soldTo(payment);
+  if (already) {
+    // A repeat confirmation. Without this a Buy Now would fall through to the
+    // refund below and give back the money for a completed sale.
+    await orderService.markPaid(already._id, payment.userId, payment._id);
+    return already;
+  }
 
   const now = new Date();
   let sold;
@@ -242,8 +258,12 @@ const completeSale = async (payment, { capturedAt = new Date() } = {}) => {
     }
 
     if (!sold) {
+      // Two confirmations at once: the other one just completed this sale.
+      const justSold = await soldTo(payment);
+      if (justSold) return justSold;
+
       // Reservation expired and the sweeper already reverted the auction to
-      // LIVE, or this is a duplicate webhook after a sale already completed.
+      // LIVE.
       await refundLostBuyNow(payment, 'buy_now_reservation_expired');
       return Auction.findById(payment.auctionId);
     }

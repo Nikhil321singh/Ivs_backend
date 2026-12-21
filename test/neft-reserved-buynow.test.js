@@ -6,6 +6,7 @@ const {
   createUser,
   createLiveAuction,
 } = require('./helpers/factory');
+const { stubOrderPayments } = require('./helpers/razorpay');
 const Auction = require('../src/models/Auction.model');
 const Bid = require('../src/models/Bid.model');
 const Order = require('../src/models/Order.model');
@@ -158,6 +159,9 @@ describe('reserved Buy Now: admin list + NEFT settlement', () => {
       .send({ reason: 'No such transfer in the bank statement' });
     expect(rejected.status).toBe(200);
 
+    // The sweep asks Razorpay before letting the reservation go.
+    const open = await Payment.findOne({ auctionId: auction._id, razorpayOrderId: /^order_/ });
+    stubOrderPayments(open.razorpayOrderId, []);
     await auctionCloser.sweep();
     const back = await Auction.findById(auction._id);
     expect(back.status).toBe(AUCTION_STATUS.LIVE);

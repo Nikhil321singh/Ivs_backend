@@ -24,6 +24,10 @@ const vendorPaymentSchema = new Schema(
       enum: Object.values(PAYMENT_STATUS),
       default: PAYMENT_STATUS.CREATED,
     },
+    // Last time we asked Razorpay about this order, and when the buyer was
+    // actually given what they paid for — see paymentReconciler.service.js.
+    gatewayCheckedAt: { type: Date, default: null },
+    fulfilledAt: { type: Date, default: null },
     notes: { type: Schema.Types.Mixed, default: null },
   },
   { timestamps: true }

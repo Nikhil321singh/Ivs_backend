@@ -96,72 +96,9 @@ const createTopupOrder = async (userId, amountInr) => {
   };
 };
 
-/**
- * Fulfils a confirmed payment exactly once. Both the webhook and the client
- * /verify path funnel through here; the CREATED→PAID flip is atomic, so
- * whichever arrives first does the work and the other is a no-op.
- *
- * What "fulfil" means depends on what was bought: a PLAN grants credits from
- * the snapshot frozen at order time, a TOPUP credits tokens to the wallet, and
- * an AUCTION completes a sale between two users.
- *
- * The referral payout that follows applies to PLAN and TOPUP only. An auction
- * payment is a buyer paying a seller, not a purchase from us, so it must not
- * trigger a reward — and it must not credit anything to the payer's wallet.
- */
-const creditForPayment = async (payment, { paymentId, signature, capturedAt = new Date() }) => {
-  const claimed = await Payment.findOneAndUpdate(
-    { _id: payment._id, status: PAYMENT_STATUS.CREATED },
-    {
-      status: PAYMENT_STATUS.PAID,
-      razorpayPaymentId: paymentId,
-      razorpaySignature: signature || null,
-    },
-    { new: true }
-  );
-
-  if (!claimed) {
-    const existing = await Payment.findById(payment._id);
-    if (
-      existing?.status === PAYMENT_STATUS.FAILED &&
-      existing?.purpose === PAYMENT_PURPOSE.AUCTION &&
-      existing?.notes?.source === ORDER_SOURCE.BUY_NOW &&
-      existing?.notes?.reserved === true
-    ) {
-      const capturedAfterFailure = await Payment.findOneAndUpdate(
-        { _id: existing._id, status: PAYMENT_STATUS.FAILED },
-        {
-          $set: {
-            status: PAYMENT_STATUS.PAID,
-            razorpayPaymentId: paymentId,
-            razorpaySignature: signature || null,
-          },
-        },
-        { new: true }
-      );
-      if (capturedAfterFailure) {
-        await auctionSale.completeSale(capturedAfterFailure);
-        return capturedAfterFailure;
-      }
-    }
-
-    // If an auction payment was marked PAID but completeSale/completeCartSale
-    // failed on a previous attempt (DB timeout, network blip), the auction(s)
-    // may still need completing. Retry it — both use atomic conditional
-    // updates, so a redundant call is a safe no-op.
-    if (existing?.status === PAYMENT_STATUS.PAID && existing?.purpose === PAYMENT_PURPOSE.AUCTION) {
-      try {
-        if (existing.auctionIds?.length) {
-          await auctionSale.completeCartSale(existing);
-        } else if (existing.auctionId) {
-          await auctionSale.completeSale(existing);
-        }
-      } catch (err) {
-        console.error('[Payment] completeSale retry failed for', String(existing._id), err.message);
-      }
-    }
-    return existing;
-  }
+/** Hands over what a PAID payment bought. Safe to repeat. */
+const fulfil = async (claimed, { capturedAt }) => {
+  const paymentId = claimed.razorpayPaymentId;
 
   if (claimed.purpose === PAYMENT_PURPOSE.AUCTION) {
     // A sale between two users. Nothing is credited to anyone's balance — the
@@ -173,6 +110,8 @@ const creditForPayment = async (payment, { paymentId, signature, capturedAt = ne
     } else {
       await auctionSale.completeSale(claimed, { capturedAt });
     }
+    claimed.fulfilledAt = new Date();
+    await claimed.save();
     return claimed;
   }
 
@@ -207,8 +146,10 @@ const creditForPayment = async (payment, { paymentId, signature, capturedAt = ne
     });
 
     claimed.creditTxnId = txn._id;
-    await claimed.save();
   }
+
+  claimed.fulfilledAt = new Date();
+  await claimed.save();
 
   // A successful purchase — pack or top-up — unlocks any pending referral
   // reward. Non-fatal: never fail the fulfilment because a payout had trouble.
@@ -221,6 +162,47 @@ const creditForPayment = async (payment, { paymentId, signature, capturedAt = ne
   }
 
   return claimed;
+};
+
+/**
+ * Fulfils a confirmed payment exactly once. Both the webhook and the client
+ * /verify path funnel through here; the CREATED→PAID flip is atomic, so
+ * whichever arrives first does the work and the other is a no-op.
+ *
+ * What "fulfil" means depends on what was bought: a PLAN grants credits from
+ * the snapshot frozen at order time, a TOPUP credits tokens to the wallet, and
+ * an AUCTION completes a sale between two users.
+ *
+ * The referral payout that follows applies to PLAN and TOPUP only. An auction
+ * payment is a buyer paying a seller, not a purchase from us, so it must not
+ * trigger a reward — and it must not credit anything to the payer's wallet.
+ */
+const creditForPayment = async (payment, { paymentId, signature, capturedAt = new Date() }) => {
+  const claimed = await Payment.findOneAndUpdate(
+    // FAILED counts as unpaid: Razorpay lets the buyer try again on the same
+    // order, so a failed UPI attempt is often followed by a successful one.
+    { _id: payment._id, status: { $in: [PAYMENT_STATUS.CREATED, PAYMENT_STATUS.FAILED] } },
+    {
+      status: PAYMENT_STATUS.PAID,
+      razorpayPaymentId: paymentId,
+      razorpaySignature: signature || null,
+    },
+    { new: true }
+  );
+
+  if (claimed) return fulfil(claimed, { capturedAt });
+
+  // Already PAID. If fulfilment was interrupted (DB timeout, restart), finish
+  // it: every step in it is idempotent, so a redundant call is a safe no-op.
+  const existing = await Payment.findById(payment._id);
+  if (existing?.status === PAYMENT_STATUS.PAID && !existing.fulfilledAt) {
+    try {
+      return await fulfil(existing, { capturedAt });
+    } catch (err) {
+      console.error('[Payment] fulfilment retry failed for', String(existing._id), err.message);
+    }
+  }
+  return existing;
 };
 
 /**
@@ -255,22 +237,8 @@ const handleCheckoutCallback = async ({ orderId, paymentId, signature }) => {
   return { status: 'success', orderId, paymentId };
 };
 
-/**
- * Client-side fast-path: verify the checkout signature and credit immediately
- * so the app can show the new balance without waiting for the webhook.
- */
-const verifyPayment = async (userId, { orderId, paymentId, signature }) => {
-  if (!razorpay.verifyCheckoutSignature({ orderId, paymentId, signature })) {
-    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYMENT.SIGNATURE_INVALID);
-  }
-
-  const payment = await Payment.findOne({ razorpayOrderId: orderId, userId });
-  if (!payment) {
-    throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.PAYMENT.ORDER_NOT_FOUND);
-  }
-
-  const updated = await creditForPayment(payment, { paymentId, signature, capturedAt: new Date() });
-
+/** What a paid order gave the buyer, in the shape the app shows. */
+const describePaid = async (userId, updated) => {
   if (updated.purpose === PAYMENT_PURPOSE.PLAN) {
     const { credits } = await entitlementService.getSummary(userId);
     return { payment: updated, credits };
@@ -296,6 +264,25 @@ const verifyPayment = async (userId, { orderId, paymentId, signature }) => {
   }
 
   return { payment: updated, balance: await walletService.getBalance(userId) };
+};
+
+/**
+ * Client-side fast-path: verify the checkout signature and credit immediately
+ * so the app can show the new balance without waiting for the webhook.
+ */
+const verifyPayment = async (userId, { orderId, paymentId, signature }) => {
+  if (!razorpay.verifyCheckoutSignature({ orderId, paymentId, signature })) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.PAYMENT.SIGNATURE_INVALID);
+  }
+
+  const payment = await Payment.findOne({ razorpayOrderId: orderId, userId });
+  if (!payment) {
+    throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.PAYMENT.ORDER_NOT_FOUND);
+  }
+
+  const updated = await creditForPayment(payment, { paymentId, signature, capturedAt: new Date() });
+
+  return describePaid(userId, updated);
 };
 
 /**
@@ -578,6 +565,8 @@ const handleAppleWebhook = async (signedPayload) => {
 };
 
 module.exports = {
+  creditForPayment,
+  describePaid,
   createTopupOrder,
   handleCheckoutCallback,
   verifyPayment,

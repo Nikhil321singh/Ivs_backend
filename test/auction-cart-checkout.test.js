@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const { app, request, createAuctionUser, createLiveAuction, createAdmin, asUser } = require('./helpers/factory');
-const { stubCreateOrder, buildWebhook } = require('./helpers/razorpay');
+const { stubCreateOrder, stubOrderPayments, buildWebhook } = require('./helpers/razorpay');
 const auctionCloser = require('../src/services/auctionCloser.service');
 const auctionAdminService = require('../src/admin/services/auction.admin.service');
 const Auction = require('../src/models/Auction.model');
@@ -249,6 +249,7 @@ describe('auction cart checkout', () => {
 
     it('offers the device to the next bidder once the hold passes unpaid', async () => {
       const { next, contestedId } = await openCheckoutThenLapse('order_hold_unpaid');
+      stubOrderPayments('order_hold_unpaid', [{ id: 'pay_x', status: 'failed' }]);
       await Auction.updateOne({ _id: contestedId }, { checkoutHoldUntil: new Date(Date.now() - 1000) });
 
       expect(await auctionCloser.expireUnpaid()).toBe(1);

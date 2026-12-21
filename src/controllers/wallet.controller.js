@@ -5,6 +5,7 @@ const MESSAGES = require('../constants/messages');
 const env = require('../config/env');
 const walletService = require('../services/wallet.service');
 const paymentService = require('../services/payment.service');
+const paymentReconciler = require('../services/paymentReconciler.service');
 
 const getWallet = asyncHandler(async (req, res) => {
   const wallet = await walletService.getWallet(req.user.id);
@@ -138,7 +139,15 @@ const handleRazorpayWebhook = asyncHandler(async (req, res) => {
   successResponse(res, httpStatus.OK, MESSAGES.PAYMENT.WEBHOOK_RECEIVED, {});
 });
 
+/** Did this order get paid? Asks Razorpay when we do not know yet. */
+const getPaymentStatus = asyncHandler(async (req, res) => {
+  const result = await paymentReconciler.getStatus(req.user.id, req.params.orderId);
+
+  successResponse(res, httpStatus.OK, MESSAGES.PAYMENT.STATUS_FETCHED, result);
+});
+
 module.exports = {
+  getPaymentStatus,
   getWallet,
   getTransactions,
   createTopupOrder,

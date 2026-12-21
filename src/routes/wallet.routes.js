@@ -97,6 +97,29 @@ router.post('/topup/verify', authenticate, verifyPaymentValidator, validateReque
 
 /**
  * @openapi
+ * /wallet/payments/{orderId}/status:
+ *   get:
+ *     tags: [Wallet]
+ *     summary: Was this Razorpay order paid? Call whenever the payment screen closes
+ *     description: >
+ *       Works for every Razorpay order (top-up, plan, auction, cart). If we do
+ *       not have it as paid, Razorpay is asked directly and a captured payment
+ *       is saved and fulfilled before replying. `paid` false can still turn
+ *       true shortly after (UPI can take a moment) — ask again.
+ *     security: [{ bearerAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: string, example: "order_XXXXXXXX" }
+ *     responses:
+ *       200: { description: "Returns orderId, status, paid and payment, plus auction/auctions, credits or balance once paid" }
+ *       404: { description: Order not found }
+ */
+router.get('/payments/:orderId/status', authenticate, walletController.getPaymentStatus);
+
+/**
+ * @openapi
  * /wallet/topup/apple/verify:
  *   post:
  *     tags: [Wallet]

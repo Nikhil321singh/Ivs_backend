@@ -42,6 +42,19 @@ const createOrder = async ({ amountPaise, currency = 'INR', receipt, notes, expi
   return response.data; // { id, amount, currency, receipt, notes, status, ... }
 };
 
+/** Every payment attempt Razorpay holds for an order (failed ones included). */
+const fetchOrderPayments = async (orderId) => {
+  const response = await axios.get(
+    `${env.razorpay.apiBaseUrl}/orders/${encodeURIComponent(orderId)}/payments`,
+    {
+      timeout: REQUEST_TIMEOUT,
+      auth: { username: env.razorpay.keyId, password: env.razorpay.keySecret },
+    }
+  );
+
+  return response.data.items || []; // [{ id, status, amount, created_at, ... }]
+};
+
 /**
  * Refunds a captured payment. `amountPaise` omitted = full refund. Used when a
  * Buy Now payment is captured but the device is no longer available (another
@@ -142,6 +155,7 @@ module.exports = {
   getCallbackUrl,
   getCheckoutOptions,
   createOrder,
+  fetchOrderPayments,
   refund,
   verifyCheckoutSignature,
   verifyWebhookSignature,

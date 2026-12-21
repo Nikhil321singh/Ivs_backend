@@ -57,6 +57,19 @@ const stubRefund = (refundId = `rfnd_${Date.now()}`) => {
   return refundId;
 };
 
+/** Stubs what Razorpay answers for GET /v1/orders/:id/payments, repeatedly. */
+const stubOrderPayments = (orderId, items = []) =>
+  nock(API_BASE)
+    .persist()
+    .get(`/v1/orders/${orderId}/payments`)
+    .reply(200, {
+      items: items.map((p) => ({ created_at: Math.floor(Date.now() / 1000), ...p })),
+    });
+
+/** Razorpay is down for the next lookup of this order. */
+const stubOrderPaymentsDown = (orderId) =>
+  nock(API_BASE).get(`/v1/orders/${orderId}/payments`).reply(503, {});
+
 /** Builds a signed webhook body + header pair for a given event. */
 const buildWebhook = (event, orderId, paymentId) => {
   const body = JSON.stringify({
@@ -71,5 +84,7 @@ module.exports = {
   webhookSignature,
   stubCreateOrder,
   stubRefund,
+  stubOrderPayments,
+  stubOrderPaymentsDown,
   buildWebhook,
 };

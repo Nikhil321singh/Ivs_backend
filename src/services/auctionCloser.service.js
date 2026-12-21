@@ -38,6 +38,15 @@ const { PAYMENT_STATUS } = require('../constants/walletEnums');
 
 const BATCH_LIMIT = 50;
 
+/**
+ * Never take a device off a buyer without asking Razorpay first: they may have
+ * paid in the last seconds and we have not heard yet. Required lazily because
+ * the reconciler depends on payment.service, which depends on this file.
+ */
+const confirmUnpaid = (auction) =>
+  // eslint-disable-next-line global-require
+  require('./paymentReconciler.service').confirmUnpaid(auction);
+
 const notifySafely = async (userId, payload) => {
   try {
     await notificationService.notifyUser(userId, { ...payload, type: NOTIFICATION_TYPE.AUCTION });
@@ -184,6 +193,8 @@ const ensureClosed = async (auction) => {
     auction.paymentDueAt &&
     auction.paymentDueAt <= new Date()
   ) {
+    if (!(await confirmUnpaid(auction))) return Auction.findById(auction._id);
+
     if (auction.endAt <= new Date()) {
       // Reservation and auction both expired — close it directly.
       return (await closeAuction(auction._id)) || auction;
@@ -281,6 +292,8 @@ const nextOfferableBid = async (auction) => {
 const passOfferDown = async (auction, { now, windowHours, secondChance }) => {
   const label = deviceLabel(auction) || 'the device';
   const failedBidderId = auction.winnerId;
+
+  if (!(await confirmUnpaid(auction))) return null;
 
   // The claim that makes this idempotent: only the caller that flips the
   // current holder's window does any of the work below.
@@ -427,6 +440,9 @@ const revertExpiredReservations = async (limit = BATCH_LIMIT) => {
   let reverted = 0;
 
   for (const auction of due) {
+    // eslint-disable-next-line no-await-in-loop
+    if (!(await confirmUnpaid(auction))) continue; // eslint-disable-line no-continue
+
     const auctionAlsoEnded = auction.endAt <= now;
 
     // eslint-disable-next-line no-await-in-loop

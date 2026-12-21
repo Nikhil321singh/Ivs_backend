@@ -117,6 +117,7 @@ module.exports = {
   PAYMENT: {
     ORDER_CREATED: 'Top-up order created successfully.',
     VERIFIED: 'Payment verified and tokens credited successfully.',
+    STATUS_FETCHED: 'Payment status fetched successfully.',
     WEBHOOK_RECEIVED: 'Webhook processed.',
     NOT_CONFIGURED: 'Payments are not configured. Please contact support.',
     ORDER_CREATE_FAILED: 'Unable to create a payment order right now. Please try again.',

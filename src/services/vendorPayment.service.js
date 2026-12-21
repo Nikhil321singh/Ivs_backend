@@ -78,8 +78,10 @@ const createOrder = async (vendorId, { quantity }) => {
  * Credits licences to the vendor after the flip succeeds.
  */
 const creditForPayment = async (payment, { paymentId, signature }) => {
-  const claimed = await VendorPayment.findOneAndUpdate(
-    { _id: payment._id, status: PAYMENT_STATUS.CREATED },
+  let claimed = await VendorPayment.findOneAndUpdate(
+    // FAILED included: a failed attempt can be followed by a successful one on
+    // the same Razorpay order.
+    { _id: payment._id, status: { $in: [PAYMENT_STATUS.CREATED, PAYMENT_STATUS.FAILED] } },
     {
       status: PAYMENT_STATUS.PAID,
       razorpayPaymentId: paymentId,
@@ -88,14 +90,21 @@ const creditForPayment = async (payment, { paymentId, signature }) => {
     { new: true }
   );
 
-  if (!claimed) return VendorPayment.findById(payment._id);
+  if (!claimed) {
+    claimed = await VendorPayment.findById(payment._id);
+    if (claimed?.status !== PAYMENT_STATUS.PAID || claimed.fulfilledAt) return claimed;
+    // Paid but the licences were never credited — fall through and finish.
+  }
 
   await vendorLicenceService.credit(claimed.vendorId, claimed.licences, {
     reason: VENDOR_TXN_REASON.PURCHASE,
     referenceType: VENDOR_REF_TYPE.PAYMENT,
-    idempotencyKey: `vp-${paymentId}`,
+    idempotencyKey: `vp-${claimed.razorpayPaymentId}`,
     note: `Razorpay order ${claimed.razorpayOrderId}`,
   });
+
+  claimed.fulfilledAt = new Date();
+  await claimed.save();
 
   return claimed;
 };
