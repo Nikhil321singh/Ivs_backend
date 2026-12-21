@@ -887,6 +887,11 @@ const passOrReopen = async (auctionId, adminId, { bidderId = null } = {}) => {
     if (!auction.winnerId) {
       throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.NO_PENDING_WINNER);
     }
+    // Checked before the window is forced to lapse below, so a refused pass
+    // leaves the buyer's deadline untouched.
+    if (auction.checkoutHoldUntil && auction.checkoutHoldUntil > now) {
+      throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.CHECKOUT_IN_PROGRESS);
+    }
 
     const windowHours = await settingsService.get(SETTING_KEYS.AUCTION_PAYMENT_WINDOW_HOURS);
 
@@ -904,7 +909,12 @@ const passOrReopen = async (auctionId, adminId, { bidderId = null } = {}) => {
       const dueAt = new Date(now.getTime() + windowHours * 60 * 60 * 1000);
       const failedBidderId = auction.winnerId;
       const claimed = await Auction.findOneAndUpdate(
-        { _id: auction._id, status: AUCTION_STATUS.PAYMENT_PENDING, winnerId: auction.winnerId },
+        {
+          _id: auction._id,
+          status: AUCTION_STATUS.PAYMENT_PENDING,
+          winnerId: auction.winnerId,
+          checkoutHoldUntil: { $not: { $gt: now } },
+        },
         {
           $set: {
             winnerId: chosen.bidderId,

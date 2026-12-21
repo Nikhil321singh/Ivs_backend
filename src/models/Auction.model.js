@@ -214,6 +214,10 @@ const auctionSchema = new Schema(
     // the next bidder down rather than ending the auction — see
     // auctionCloser.service.js.
     paymentDueAt: { type: Date, default: null },
+    // Set while the winner has a cart checkout open. Until it passes, the
+    // device is not offered to the next bidder even if paymentDueAt has gone —
+    // see cartCheckout.service.js.
+    checkoutHoldUntil: { type: Date, default: null },
     // Both bid winners and Buy Now buyers use PAYMENT_PENDING. This flag
     // ensures an abandoned Buy Now returns to LIVE instead of cascading bids.
     buyNowReservation: { type: Boolean, default: false },

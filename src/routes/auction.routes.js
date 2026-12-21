@@ -107,7 +107,9 @@ router.get('/my/bids', authenticate, myBidsValidator, validateRequest, auctionCo
  *     summary: Revalidate a cart of auction wins before paying, with no charge and no lock
  *     description: >
  *       For each auctionId: still payable, or dropped with a reason
- *       (EXPIRED, REASSIGNED, NOT_PAYABLE). Buy Now wins are never part of
+ *       (EXPIRED, REASSIGNED, NOT_PAYABLE), its deviceName, and a ready-to-show
+ *       message ("X is no longer available."). totalPaise covers only what is
+ *       still payable. Buy Now wins are never part of
  *       this — only devices won by bidding and not yet paid for.
  *     security: [{ bearerAuth: [] }]
  *     requestBody:
@@ -142,7 +144,11 @@ router.post(
  *     description: >
  *       Revalidates every item server-side (same checks as preview) before
  *       creating the Razorpay order; anything no longer payable is dropped and
- *       excluded from the charge, never silently included. One shipping
+ *       excluded from the charge, never silently included. The response lists
+ *       payable and dropped (with deviceName and message) plus totalPaise.
+ *       Every payable device is held for 10 minutes (until expiresAt): if its
+ *       payment window runs out meanwhile, it is offered to the next bidder
+ *       only once the hold has passed unpaid. One shipping
  *       address covers every device in the cart. Capped at 20 items
  *       (400 CART_TOO_MANY); if nothing in the set is payable, nothing is
  *       charged (400 CART_NOTHING_PAYABLE). Returns the same checkout payload

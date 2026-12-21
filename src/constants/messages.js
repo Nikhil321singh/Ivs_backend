@@ -217,6 +217,8 @@ module.exports = {
     REBID: 'Moved back to draft. The previous round of bidders has been archived.',
     NO_PENDING_WINNER: 'This auction does not have a winner waiting to pay.',
     PAYMENT_REOPENED: 'Payment window extended. The bidder has been notified.',
+    CHECKOUT_IN_PROGRESS:
+      'The buyer is paying for this device right now. Try again in a few minutes if they do not pay.',
     CANNOT_PASS: 'This auction cannot be passed on or reopened from its current state.',
     BID_PASSED: 'Done — the device has been offered to the next bidder.',
     BID_AWARDED: 'Done — the device has been offered to the selected bidder.',
@@ -241,6 +243,7 @@ module.exports = {
     PREVIEW_FETCHED: 'Cart preview fetched successfully.',
     CHECKOUT_CREATED: 'Checkout order created successfully.',
     NOTHING_PAYABLE: 'None of the items in your cart can be paid for right now.',
+    ITEM_UNAVAILABLE: (deviceName) => `${deviceName || 'This device'} is no longer available.`,
     TOO_MANY_ITEMS: 'You can check out at most 20 items at a time.',
   },
   BID: {

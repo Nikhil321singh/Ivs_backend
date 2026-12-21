@@ -289,10 +289,19 @@ const passOfferDown = async (auction, { now, windowHours, secondChance }) => {
       _id: auction._id,
       status: AUCTION_STATUS.PAYMENT_PENDING,
       paymentDueAt: { $lte: now },
+      // Re-checked here, not just in the sweep's query: the winner may have
+      // opened checkout between that read and this write.
+      checkoutHoldUntil: { $not: { $gt: now } },
       winnerId: auction.winnerId,
     },
     {
-      $set: { winnerId: null, winningBidId: null, salePricePaise: null, paymentDueAt: null },
+      $set: {
+        winnerId: null,
+        winningBidId: null,
+        salePricePaise: null,
+        paymentDueAt: null,
+        checkoutHoldUntil: null,
+      },
       $addToSet: { passedBidderIds: failedBidderId },
     },
     { new: true }
@@ -380,6 +389,8 @@ const expireUnpaid = async (limit = BATCH_LIMIT) => {
     status: AUCTION_STATUS.PAYMENT_PENDING,
     buyNowReservation: { $ne: true },
     paymentDueAt: { $lte: now },
+    // The holder is mid-checkout; leave it until the hold runs out.
+    checkoutHoldUntil: { $not: { $gt: now } },
   })
     .limit(limit)
     .lean();
