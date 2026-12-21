@@ -36,6 +36,32 @@ const verifyPayment = asyncHandler(async (req, res) => {
 });
 
 /**
+ * Apple In-App Purchase top-up verification (iOS). Takes the StoreKit 2 signed
+ * transaction, verifies it with Apple, and credits the mapped tokens exactly
+ * once. The service encodes the idempotency contract the app depends on (replay
+ * → 200, cross-user → 409, bad/unknown/revoked → 400), so this handler just
+ * returns the standard success envelope on the happy path.
+ */
+const verifyApplePayment = asyncHandler(async (req, res) => {
+  const result = await paymentService.verifyAppleTopup(req.user.id, req.body.signedTransaction);
+
+  successResponse(res, httpStatus.OK, MESSAGES.PAYMENT.VERIFIED, result);
+});
+
+/**
+ * App Store Server Notifications V2 (refunds). Public by design: the JWS
+ * authenticates itself, so there is no bearer token and no raw-body parser —
+ * unlike the Razorpay webhook, the signed payload is self-contained JSON. The
+ * service answers 200 for every handled/ignored event and throws only on an
+ * invalid signature (→ 400), because Apple retries anything that is not 200.
+ */
+const handleAppleWebhook = asyncHandler(async (req, res) => {
+  const result = await paymentService.handleAppleWebhook(req.body.signedPayload);
+
+  successResponse(res, httpStatus.OK, MESSAGES.PAYMENT.WEBHOOK_RECEIVED, result);
+});
+
+/**
  * Builds the URL the WebView is sent to once the callback has been processed.
  * Query params are appended by hand rather than via URL/searchParams so that
  * custom deep-link schemes (ivsapp://payment/result) survive untouched.
@@ -117,6 +143,8 @@ module.exports = {
   getTransactions,
   createTopupOrder,
   verifyPayment,
+  verifyApplePayment,
+  handleAppleWebhook,
   handleTopupCallback,
   renderTopupResult,
   handleRazorpayWebhook,

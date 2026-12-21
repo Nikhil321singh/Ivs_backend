@@ -199,6 +199,21 @@ const shippingAddressValidator = [
 const payAuctionValidator = [...auctionIdParamValidator, ...shippingAddressValidator];
 const buyNowValidator = [...auctionIdParamValidator, ...shippingAddressValidator];
 
+/**
+ * The cart's auctionIds. Capped well above the real business limit (20,
+ * enforced in cartCheckout.service.js as CART_TOO_MANY) so an oversized cart
+ * still gets the documented error code instead of a generic 422.
+ */
+const cartAuctionIdsValidator = [
+  body('auctionIds')
+    .isArray({ min: 1, max: 50 })
+    .withMessage('auctionIds must be a non-empty array of auction ids.'),
+  body('auctionIds.*').isMongoId().withMessage('Each auctionId must be a valid id.'),
+];
+
+const cartPreviewValidator = [...cartAuctionIdsValidator];
+const cartCheckoutValidator = [...cartAuctionIdsValidator, ...shippingAddressValidator];
+
 module.exports = {
   auctionIdParamValidator,
   createAuctionValidator,
@@ -211,4 +226,6 @@ module.exports = {
   shippingAddressValidator,
   payAuctionValidator,
   buyNowValidator,
+  cartPreviewValidator,
+  cartCheckoutValidator,
 };

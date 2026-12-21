@@ -270,6 +270,25 @@ const env = {
     webviewReturnUrl: (process.env.RAZORPAY_WEBVIEW_RETURN_URL || '').replace(/\/+$/, ''),
   },
 
+  // Apple In-App Purchase (StoreKit 2) wallet top-ups on iOS. Lazy-validated in
+  // services/providers/appleProvider.js (same as Razorpay/PayU) so the server
+  // still boots before these are provisioned — the Apple endpoints simply report
+  // NOT_CONFIGURED until then.
+  apple: {
+    // Must match the app's bundle id in App Store Connect. The signed
+    // transaction is rejected if its bundleId does not equal this.
+    bundleId: process.env.APPLE_BUNDLE_ID || 'com.grest.grestpartners',
+    // Numeric App Store app id ("Apple ID" on the App Information page). REQUIRED
+    // for the Production verifier — the Apple library throws without it — and
+    // used to authenticate production notifications. Parsed to a Number because
+    // the library compares it against the numeric appAppleId in the payload.
+    appId: process.env.APPLE_APP_ID ? parseInt(process.env.APPLE_APP_ID, 10) : undefined,
+    // Directory holding Apple's root certificates (DER .cer files) used to
+    // verify the JWS certificate chain. Ship AppleRootCA-G3.cer and
+    // AppleRootCA-G2.cer here (see certs/apple/README.md).
+    rootCertDir: process.env.APPLE_ROOT_CERT_DIR || 'certs/apple',
+  },
+
   // PayU (classic key+salt hosted checkout), used only by the server-to-server
   // /wrapper/payu/* endpoints that let our retail POS open a PayU checkout
   // WITHOUT ever seeing the merchant key or salt. Lazy-validated in

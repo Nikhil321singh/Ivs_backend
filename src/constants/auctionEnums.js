@@ -137,6 +137,22 @@ const AUCTION_SORT = Object.freeze({
   MOST_BIDS: 'MOST_BIDS',
 });
 
+/**
+ * Why an item a client asked to pay for in the auction cart was dropped
+ * instead, from /auctions/checkout/preview or /auctions/checkout.
+ *
+ *   EXPIRED     the winner's payment window passed before checkout
+ *   REASSIGNED  no longer this user's win (cascaded to another bidder, or
+ *               someone else already completed the sale)
+ *   NOT_PAYABLE anything else — already sold/cancelled/unsold, or not a
+ *               bidding win at all (e.g. a Buy Now reservation)
+ */
+const CART_DROP_REASON = Object.freeze({
+  EXPIRED: 'EXPIRED',
+  REASSIGNED: 'REASSIGNED',
+  NOT_PAYABLE: 'NOT_PAYABLE',
+});
+
 module.exports = {
   AUCTION_STATUS,
   CLOSED_STATUSES,
@@ -148,4 +164,5 @@ module.exports = {
   ORDER_SOURCE,
   FULFILMENT_STATUS,
   AUCTION_SORT,
+  CART_DROP_REASON,
 };

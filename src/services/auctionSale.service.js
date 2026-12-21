@@ -343,4 +343,90 @@ const completeSale = async (payment, { capturedAt = new Date() } = {}) => {
   return sold;
 };
 
-module.exports = { completeSale, releaseBuyNowReservation, refundLostBuyNow };
+/**
+ * Completes every still-sellable item in a captured cart payment.
+ *
+ * Cart checkout only ever covers auction wins (never Buy Now — see
+ * cartCheckout.service.js), so this is the single-device "win" branch of
+ * completeSale, run once per auction in the payment. Each transition is its
+ * own atomic conditional update, so an item the sweeper reassigned between
+ * checkout and capture simply does not match and is skipped — it was already
+ * excluded from `amountPaise` at checkout, so nothing is charged for it twice
+ * and nothing here needs to be undone.
+ *
+ * Non-fatal per item: one auction failing to settle (a DB hiccup, a stale
+ * capture) must not stop the rest of a paid-for cart from being delivered.
+ */
+const completeCartSale = async (payment) => {
+  const auctionIds = payment.auctionIds || [];
+  if (!auctionIds.length) return [];
+
+  const now = new Date();
+  const results = [];
+
+  // eslint-disable-next-line no-restricted-syntax
+  for (const auctionId of auctionIds) {
+    // eslint-disable-next-line no-await-in-loop
+    const sold = await Auction.findOneAndUpdate(
+      {
+        _id: auctionId,
+        status: { $in: [AUCTION_STATUS.PAYMENT_PENDING, AUCTION_STATUS.PAYMENT_EXPIRED] },
+        winnerId: payment.userId,
+      },
+      {
+        status: AUCTION_STATUS.SOLD,
+        winnerId: payment.userId,
+        soldAt: now,
+        paymentId: payment._id,
+      },
+      { new: true }
+    );
+
+    if (!sold) {
+      // eslint-disable-next-line no-await-in-loop
+      const current = await Auction.findById(auctionId);
+      if (current && current.status !== AUCTION_STATUS.SOLD) {
+        console.error(
+          '[Auction] cart payment captured for an auction that is not payable',
+          String(auctionId),
+          'status:',
+          current?.status,
+          'paymentId:',
+          String(payment._id)
+        );
+      }
+      results.push({ auctionId: String(auctionId), auction: current, sold: false });
+      // eslint-disable-next-line no-continue
+      continue;
+    }
+
+    // eslint-disable-next-line no-await-in-loop
+    try {
+      await orderService.markPaid(sold._id, payment.userId, payment._id);
+    } catch (err) {
+      console.error('[Auction] could not mark cart order paid', String(sold._id), err.message);
+    }
+
+    const label = `${sold.device?.brand || ''} ${sold.device?.model || ''}`.trim() || 'the device';
+
+    // eslint-disable-next-line no-await-in-loop
+    await Promise.all([
+      notifySafely(sold.sellerId, {
+        title: 'Your auction has been paid for',
+        body: `The buyer paid ${rupees(sold.salePricePaise ?? sold.currentBidPaise)} for ${label}. Arrange handover with them now.`,
+        data: { auctionId: String(sold._id), outcome: AUCTION_STATUS.SOLD },
+      }),
+      notifySafely(sold.winnerId, {
+        title: 'Payment received',
+        body: `You paid ${rupees(sold.salePricePaise ?? sold.currentBidPaise)} for ${label} as part of your cart order. The seller has been notified.`,
+        data: { auctionId: String(sold._id), outcome: AUCTION_STATUS.SOLD },
+      }),
+    ]);
+
+    results.push({ auctionId: String(auctionId), auction: sold, sold: true });
+  }
+
+  return results;
+};
+
+module.exports = { completeSale, completeCartSale, releaseBuyNowReservation, refundLostBuyNow };

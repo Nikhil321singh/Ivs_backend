@@ -126,6 +126,9 @@ module.exports = {
     MAX_AMOUNT: 'Top-up amount is above the maximum allowed.',
     CALLBACK_FAILED: 'The payment did not go through.',
     TOPUP_DISABLED: 'Wallet top-ups are no longer available. Please buy a plan instead.',
+    APPLE_UNKNOWN_PRODUCT: 'This purchase refers to an unknown product.',
+    APPLE_REVOKED: 'This purchase has been revoked and cannot be credited.',
+    APPLE_ALREADY_USED: 'This purchase has already been used by another account.',
   },
   ENTITLEMENT: {
     FETCHED: 'Credits fetched successfully.',
@@ -233,6 +236,12 @@ module.exports = {
       'This order has already been paid for, so its delivery address can no longer be changed. Contact support if it is wrong.',
     INVALID_TRANSITION: 'That order cannot move to this status.',
     SETTLEMENT_FETCHED: 'Vendor settlement fetched successfully.',
+  },
+  CART: {
+    PREVIEW_FETCHED: 'Cart preview fetched successfully.',
+    CHECKOUT_CREATED: 'Checkout order created successfully.',
+    NOTHING_PAYABLE: 'None of the items in your cart can be paid for right now.',
+    TOO_MANY_ITEMS: 'You can check out at most 20 items at a time.',
   },
   BID: {
     PLACED: 'Bid placed successfully.',
