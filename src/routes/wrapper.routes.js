@@ -244,6 +244,24 @@ router.post('/licences/verify', vendorAuth, wrapperController.verifyLicencePurch
 
 /**
  * @openapi
+ * /wrapper/licences/{orderId}/status:
+ *   get:
+ *     tags: [Wrapper]
+ *     summary: Did this licence-purchase order get paid? Asks Razorpay directly when we don't know yet.
+ *     security: [{ apiKeyAuth: [] }]
+ *     parameters:
+ *       - in: path
+ *         name: orderId
+ *         required: true
+ *         schema: { type: string }
+ *     responses:
+ *       200: { description: Order status }
+ *       404: { description: Order not found }
+ */
+router.get('/licences/:orderId/status', vendorAuth, wrapperController.getLicencePurchaseStatus);
+
+/**
+ * @openapi
  * /wrapper/me:
  *   get:
  *     tags: [Wrapper]

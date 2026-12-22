@@ -110,6 +110,33 @@ const getStatus = async (userId, orderId) => {
   return { orderId, status: payment.status, paid, ...result };
 };
 
+/**
+ * The vendor-side twin of getStatus: what the admin/vendor panel asks when
+ * its licence-purchase Checkout closes, however it closed. Same reconcile
+ * path as the background pass, just run on demand instead of waiting up to
+ * a minute for the next sweep.
+ */
+const getVendorStatus = async (vendorId, orderId) => {
+  let payment = await VendorPayment.findOne({ razorpayOrderId: orderId, vendorId });
+  if (!payment) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.PAYMENT.ORDER_NOT_FOUND);
+
+  if (UNPAID.includes(payment.status) && razorpay.isConfigured()) {
+    try {
+      payment = await reconcile(payment, VendorPayment, vendorPaymentService);
+    } catch (err) {
+      // Not an error for the caller: the background pass will settle it.
+      console.error('[VendorPayment] status check failed', orderId, err.message);
+    }
+  }
+
+  return {
+    orderId,
+    status: payment.status,
+    paid: payment.status === PAYMENT_STATUS.PAID,
+    licences: payment.licences,
+  };
+};
+
 const checkUnpaid = async (Model, service, now) => {
   const ago = (ms) => new Date(now - ms);
   const due = await Model.find({
@@ -196,4 +223,4 @@ const start = () => {
   if (timer.unref) timer.unref();
 };
 
-module.exports = { confirmUnpaid, getStatus, run, start };
+module.exports = { confirmUnpaid, getStatus, getVendorStatus, run, start };

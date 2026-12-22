@@ -10,6 +10,7 @@ const env = require('../config/env');
 const ApiError = require('../utils/apiError');
 const vendorLicenceService = require('../services/vendorLicence.service');
 const vendorPaymentService = require('../services/vendorPayment.service');
+const paymentReconciler = require('../services/paymentReconciler.service');
 const ProviderRequestLog = require('../models/ProviderRequestLog.model');
 const { PROVIDER_OPERATION } = require('../constants/aadhaarVerification');
 
@@ -315,6 +316,13 @@ const verifyLicencePurchase = asyncHandler(async (req, res) => {
   });
 });
 
+/** Did this licence-purchase order get paid? Asks Razorpay when we do not know yet. */
+const getLicencePurchaseStatus = asyncHandler(async (req, res) => {
+  const result = await paymentReconciler.getVendorStatus(req.vendor._id, req.params.orderId);
+
+  return successResponse(res, httpStatus.OK, MESSAGES.PAYMENT.STATUS_FETCHED, result);
+});
+
 const getMyBalance = asyncHandler(async (req, res) => {
   const { vendor } = req;
 
@@ -535,4 +543,4 @@ const payuVerify = asyncHandler(async (req, res) => {
   });
 });
 
-module.exports = { initiateSession, accessToken, issuedFiles, downloadXml, revokeToken, checkImei, buyLicences, verifyLicencePurchase, getMyBalance, getMyLedger, payuInitiate, payuCallback, payuVerify };
+module.exports = { initiateSession, accessToken, issuedFiles, downloadXml, revokeToken, checkImei, buyLicences, verifyLicencePurchase, getLicencePurchaseStatus, getMyBalance, getMyLedger, payuInitiate, payuCallback, payuVerify };
