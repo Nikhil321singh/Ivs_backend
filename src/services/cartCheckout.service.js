@@ -227,25 +227,25 @@ const checkout = async (userId, { auctionIds, shippingAddress }) => {
     );
   }
 
-  // The order — and the delivery address — is recorded for every item BEFORE
-  // any money moves, same reasoning as the single-device path: taking payment
-  // for a device with nowhere to send it is how a sale becomes a support
-  // ticket. One address for the whole cart, applied to every order in it.
-  // eslint-disable-next-line no-restricted-syntax
-  for (const { auction, amountPaise } of payable) {
-    // eslint-disable-next-line no-await-in-loop
-    const order = await orderService.createForAuction(auction, userId, {
-      source: ORDER_SOURCE.AUCTION_WIN,
-      amountPaise,
+  // ONE order for the whole cart, recorded with its delivery address BEFORE
+  // any money moves: taking payment for a device with nowhere to send it is
+  // how a sale becomes a support ticket.
+  const salesOrder = await orderService.openForCheckout(
+    userId,
+    payable.map(({ auction, amountPaise }) => ({
+      auctionId: auction._id,
+      sellerId: auction.sellerId,
+      sellerType: auction.sellerType,
       bidId: auction.winningBidId,
-      shippingAddress,
-    });
+      amountPaise,
+    })),
+    { source: ORDER_SOURCE.CART, shippingAddress }
+  );
 
-    if (!order.shippingAddress) {
-      throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.ORDER.ADDRESS_REQUIRED, [
-        { field: 'shippingAddress', message: MESSAGES.ORDER.ADDRESS_REQUIRED },
-      ]);
-    }
+  if (!salesOrder.shippingAddress) {
+    throw new ApiError(httpStatus.BAD_REQUEST, MESSAGES.ORDER.ADDRESS_REQUIRED, [
+      { field: 'shippingAddress', message: MESSAGES.ORDER.ADDRESS_REQUIRED },
+    ]);
   }
 
   const payableAuctionIds = payable.map(({ auction }) => auction._id);
@@ -293,6 +293,7 @@ const checkout = async (userId, { auctionIds, shippingAddress }) => {
   });
 
   await Auction.updateMany({ _id: { $in: payableAuctionIds } }, { paymentId: payment._id });
+  await orderService.attachPayment(salesOrder, payment);
 
   return {
     orderId: order.id,
@@ -300,6 +301,9 @@ const checkout = async (userId, { auctionIds, shippingAddress }) => {
     currency: 'INR',
     razorpayKeyId: razorpay.getKeyId(),
     checkout: razorpay.getCheckoutOptions(),
+    // Our order for the whole cart: one number, every device in it.
+    salesOrderId: String(salesOrder._id),
+    orderNumber: salesOrder.orderNumber,
     // Same three fields as preview, so the app can render "X is no longer
     // available" and the new total from either response. `amount` is the total.
     payable: payable.map(toPayableItem),

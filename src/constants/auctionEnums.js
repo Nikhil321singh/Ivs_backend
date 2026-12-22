@@ -114,6 +114,8 @@ const SELLER_TYPE = Object.freeze({
 const ORDER_SOURCE = Object.freeze({
   AUCTION_WIN: 'AUCTION_WIN',
   BUY_NOW: 'BUY_NOW',
+  // Several auction wins paid together in one checkout (one order, many items).
+  CART: 'CART',
 });
 
 /**

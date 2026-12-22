@@ -16,7 +16,13 @@ const { SETTING_KEYS } = require('../../constants/settings');
 const notificationService = require('../../services/notification.service');
 const auctionCloser = require('../../services/auctionCloser.service');
 const { NOTIFICATION_TYPE } = require('../../constants/notification');
-const { AUCTION_STATUS, BID_STATUS, CLOSED_STATUSES, SELLER_TYPE } = require('../../constants/auctionEnums');
+const {
+  AUCTION_STATUS,
+  BID_STATUS,
+  CLOSED_STATUSES,
+  SELLER_TYPE,
+  FULFILMENT_STATUS,
+} = require('../../constants/auctionEnums');
 const { PAYMENT_STATUS } = require('../../constants/walletEnums');
 const ApiError = require('../../utils/apiError');
 const httpStatus = require('../../constants/httpStatus');
@@ -556,7 +562,7 @@ const listReservedBuyNow = async () => {
 
   const ids = auctions.map((a) => a._id);
   const [orders, payments, settlements] = await Promise.all([
-    Order.find({ auctionId: { $in: ids } }).sort({ createdAt: -1 }).lean(),
+    Order.find({ 'items.auctionId': { $in: ids } }).sort({ createdAt: -1 }).lean(),
     Payment.find({ auctionId: { $in: ids }, purpose: PAYMENT_PURPOSE.AUCTION })
       .sort({ createdAt: -1 })
       .lean(),
@@ -567,7 +573,12 @@ const listReservedBuyNow = async () => {
   ]);
 
   const firstFor = (rows, auction, extra = () => true) =>
-    rows.find((r) => String(r.auctionId) === String(auction._id) && extra(r)) || null;
+    rows.find(
+      (r) =>
+        (String(r.auctionId) === String(auction._id) ||
+          (r.items || []).some((i) => String(i.auctionId) === String(auction._id))) &&
+        extra(r)
+    ) || null;
   const isBuyer = (auction) => (r) => String(r.buyerId ?? r.userId) === String(auction.winnerId?._id);
 
   const items = auctions.map((a) => {
@@ -644,7 +655,7 @@ const deleteListing = async (auctionId, adminId) => {
 
   const [paidPayment, paidOrder] = await Promise.all([
     Payment.exists({ auctionId, status: PAYMENT_STATUS.PAID }),
-    Order.exists({ auctionId, paidAt: { $ne: null } }),
+    Order.exists({ 'items.auctionId': auctionId, paidAt: { $ne: null } }),
   ]);
   if (paidPayment || paidOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.AUCTION.HAS_PAYMENT);
 
@@ -659,6 +670,15 @@ const deleteListing = async (auctionId, adminId) => {
     Bid.deleteMany({ auctionId: deleted._id }),
     Order.deleteMany({ auctionId: deleted._id, paidAt: null }),
   ]);
+  // An unpaid cart order holding this device cannot be paid any more, but its
+  // other devices are not ours to delete: cancel it instead.
+  await Order.updateMany(
+    { 'items.auctionId': deleted._id, auctionId: null, paidAt: null },
+    {
+      fulfilmentStatus: FULFILMENT_STATUS.CANCELLED,
+      $push: { notes: { text: 'A device in this order was deleted by an admin.' } },
+    }
+  );
 
   // Best-effort, as in removePhoto: the listing is already gone, so a storage
   // hiccup must not fail the request. Worst case an object is orphaned.
@@ -1072,7 +1092,7 @@ const rebid = async (auctionId, adminId) => {
   // Never discard a round that took money. soldAt/paymentId should already be
   // unset in these states, but any Order or Payment row is a hard stop.
   const [orders, payments] = await Promise.all([
-    Order.countDocuments({ auctionId: source._id }),
+    Order.countDocuments({ 'items.auctionId': source._id }),
     Payment.countDocuments({ auctionId: source._id }),
   ]);
   if (source.soldAt || source.paymentId || orders > 0 || payments > 0) {

@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Order = require('../models/Order.model');
 const Auction = require('../models/Auction.model');
+const Payment = require('../models/Payment.model');
 const notificationService = require('./notification.service');
 const { NOTIFICATION_TYPE } = require('../constants/notification');
 const { FULFILMENT_STATUS } = require('../constants/auctionEnums');
@@ -21,59 +22,149 @@ const MESSAGES = require('../constants/messages');
 
 const rupees = (paise) => `₹${(paise / 100).toLocaleString('en-IN')}`;
 
+const OPEN = { paidAt: null, fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED } };
+
+const sameDevices = (order, auctionIds) => {
+  const have = order.items.map((i) => String(i.auctionId)).sort();
+  const want = auctionIds.map(String).sort();
+  return have.length === want.length && have.every((id, i) => id === want[i]);
+};
+
 /**
- * Creates the order for a sale, or returns the one already open.
+ * Opens the order a checkout pays for: one order for the whole checkout,
+ * whether it is one device or a cart of several.
  *
- * Idempotent per (auction, buyer): tapping Pay twice must not produce two
- * orders, and the address on the second tap updates the first rather than
- * forking it — a buyer correcting their pincode expects exactly that.
+ * Tapping Pay again for the same devices reuses the open order (and its order
+ * number), and a new address replaces the old one — a buyer correcting their
+ * pincode expects exactly that. A checkout over a DIFFERENT set of devices
+ * (one dropped out of the cart, or a device now paid for on its own) replaces
+ * any open order that shares a device with it, so no device is ever in two
+ * open orders. A replaced order is cancelled, not deleted: if its payment is
+ * captured after all, markPaid brings it back.
  */
-const createForAuction = async (
-  auction,
-  buyerId,
-  { source, amountPaise, bidId = null, shippingAddress }
-) => {
-  const existing = await Order.findOne({
-    auctionId: auction._id,
+const openForCheckout = async (buyerId, items, { source, shippingAddress, single = null }) => {
+  const auctionIds = items.map((i) => i.auctionId);
+
+  // A device already paid for keeps its order; its address can no longer move.
+  const paid = await Order.findOne({
     buyerId,
+    'items.auctionId': { $in: auctionIds },
+    paidAt: { $ne: null },
     fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED },
   });
+  if (paid) {
+    if (shippingAddress) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ORDER.ADDRESS_LOCKED);
+    return paid;
+  }
 
-  if (existing) {
+  const open = await Order.find({ buyerId, 'items.auctionId': { $in: auctionIds }, ...OPEN });
+
+  if (open.length === 1 && sameDevices(open[0], auctionIds)) {
+    const [existing] = open;
     if (shippingAddress) {
-      // Only while unpaid. Once money has moved the address is what the
-      // dispatch team is working from, and changing it silently would send a
-      // device somewhere nobody expects.
-      if (existing.paidAt) {
-        throw new ApiError(httpStatus.CONFLICT, MESSAGES.ORDER.ADDRESS_LOCKED);
-      }
       existing.shippingAddress = shippingAddress;
       await existing.save();
     }
     return existing;
   }
 
-  return Order.create({
-    auctionId: auction._id,
+  const order = await Order.create({
     buyerId,
-    sellerId: auction.sellerId,
-    sellerType: auction.sellerType,
     source,
-    amountPaise,
-    bidId,
+    items,
+    amountPaise: items.reduce((sum, i) => sum + i.amountPaise, 0),
     shippingAddress,
+    ...(single || {}),
   });
+
+  if (open.length) {
+    await Order.updateMany(
+      { _id: { $in: open.map((o) => o._id) }, ...OPEN },
+      {
+        fulfilmentStatus: FULFILMENT_STATUS.CANCELLED,
+        $push: { notes: { text: `Replaced by ${order.orderNumber} at checkout.` } },
+      }
+    );
+  }
+
+  return order;
 };
 
-/** Marks the buyer's order paid once Razorpay confirms. Called from the sale
- *  path. Keyed on (auction, buyer) so a Buy Now race — where a losing buyer may
- *  hold their own unpaid order on the same auction — never marks the wrong one
- *  paid. */
-const markPaid = async (auctionId, buyerId, paymentId) => {
-  const order = await Order.findOneAndUpdate(
-    { auctionId, buyerId, paidAt: null, fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED } },
-    { paidAt: new Date(), paymentId },
-    { new: true }
+/** The one-device order for an auction win or a Buy Now. */
+const createForAuction = (auction, buyerId, { source, amountPaise, bidId = null, shippingAddress }) =>
+  openForCheckout(
+    buyerId,
+    [
+      {
+        auctionId: auction._id,
+        sellerId: auction.sellerId,
+        sellerType: auction.sellerType,
+        bidId,
+        amountPaise,
+      },
+    ],
+    {
+      source,
+      shippingAddress,
+      // Kept on one-device orders for screens that read them directly.
+      single: { auctionId: auction._id, sellerId: auction.sellerId, sellerType: auction.sellerType, bidId },
+    }
+  );
+
+/** Links the order to the Razorpay payment just opened for it, both ways. */
+const attachPayment = async (order, payment) => {
+  await Promise.all([
+    Order.updateOne(
+      { _id: order._id },
+      { paymentId: payment._id, razorpayOrderId: payment.razorpayOrderId }
+    ),
+    Payment.updateOne({ _id: payment._id }, { orderId: order._id }),
+  ]);
+};
+
+/**
+ * Marks the order paid once the money is confirmed. Found through the payment
+ * itself; payments made before orders were linked fall back to the buyer's
+ * open order for the device.
+ *
+ * An order replaced at checkout (cancelled, unpaid) is brought back if its own
+ * payment arrives after all — that is the order the buyer actually paid — and
+ * whatever replaced it is cancelled instead.
+ */
+const markPaid = async (payment) => {
+  const update = {
+    paidAt: new Date(),
+    paymentId: payment._id,
+    razorpayOrderId: payment.razorpayOrderId,
+    fulfilmentStatus: FULFILMENT_STATUS.PENDING,
+  };
+
+  let order = payment.orderId
+    ? await Order.findOneAndUpdate({ _id: payment.orderId, paidAt: null }, update, { new: true })
+    : null;
+
+  if (!order && !payment.orderId) {
+    const auctionIds = payment.auctionIds?.length ? payment.auctionIds : [payment.auctionId];
+    order = await Order.findOneAndUpdate(
+      { buyerId: payment.userId, 'items.auctionId': { $in: auctionIds }, ...OPEN },
+      update,
+      { new: true }
+    );
+  }
+
+  if (!order) return null;
+
+  await Order.updateMany(
+    {
+      _id: { $ne: order._id },
+      buyerId: order.buyerId,
+      'items.auctionId': { $in: order.items.map((i) => i.auctionId) },
+      ...OPEN,
+    },
+    {
+      fulfilmentStatus: FULFILMENT_STATUS.CANCELLED,
+      $push: { notes: { text: `Paid for under ${order.orderNumber}.` } },
+    }
   );
 
   return order;
@@ -84,7 +175,7 @@ const markPaid = async (auctionId, buyerId, paymentId) => {
  *  touches an unpaid order, so it can never cancel a completed sale. */
 const cancelUnpaidForBuyer = async (auctionId, buyerId) => {
   const order = await Order.findOneAndUpdate(
-    { auctionId, buyerId, paidAt: null, fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED } },
+    { 'items.auctionId': auctionId, buyerId, ...OPEN },
     { fulfilmentStatus: FULFILMENT_STATUS.CANCELLED },
     { new: true }
   );
@@ -99,6 +190,8 @@ const cancelUnpaidForBuyer = async (auctionId, buyerId) => {
  */
 const withId = (row) => (row ? { ...row, id: String(row._id) } : row);
 
+const DEVICE_FIELDS = 'device photos status';
+
 const getForBuyer = async (buyerId, { page = 1, limit = 20, status = null } = {}) => {
   const safePage = Math.max(1, parseInt(page, 10) || 1);
   const safeLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
@@ -112,7 +205,8 @@ const getForBuyer = async (buyerId, { page = 1, limit = 20, status = null } = {}
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(safeLimit)
-      .populate('auctionId', 'device photos status')
+      .populate('auctionId', DEVICE_FIELDS)
+      .populate('items.auctionId', DEVICE_FIELDS)
       .lean(),
     Order.countDocuments(query),
   ]);
@@ -136,7 +230,8 @@ const getByIdForBuyer = async (buyerId, orderId) => {
   }
 
   const order = await Order.findOne({ _id: orderId, buyerId })
-    .populate('auctionId', 'device photos status diagnosisReport')
+    .populate('auctionId', `${DEVICE_FIELDS} diagnosisReport`)
+    .populate('items.auctionId', `${DEVICE_FIELDS} diagnosisReport`)
     .lean();
 
   if (!order) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.ORDER.NOT_FOUND);
@@ -158,6 +253,7 @@ const list = async ({ page = 1, limit = 20, status = null, search = null } = {})
   if (search) {
     const rx = new RegExp(String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     query.$or = [
+      { orderNumber: rx },
       { 'shippingAddress.name': rx },
       { 'shippingAddress.phone': rx },
       { 'shippingAddress.pincode': rx },
@@ -171,7 +267,8 @@ const list = async ({ page = 1, limit = 20, status = null, search = null } = {})
       .limit(safeLimit)
       .populate('buyerId', 'name mobile')
       .populate('sellerId', 'name mobile')
-      .populate('auctionId', 'device photos status')
+      .populate('auctionId', DEVICE_FIELDS)
+      .populate('items.auctionId', DEVICE_FIELDS)
       .populate('paymentId', 'razorpayPaymentId razorpayOrderId amountPaise status')
       .lean(),
     Order.countDocuments(query),
@@ -204,7 +301,7 @@ const VALID_TRANSITIONS = Object.freeze({
  * phone" falls into.
  */
 const updateFulfilment = async (orderId, { status, note }, adminId) => {
-  const order = await Order.findById(orderId).populate('auctionId', 'device');
+  const order = await Order.findById(orderId).populate('items.auctionId', 'device');
   if (!order) throw new ApiError(httpStatus.NOT_FOUND, MESSAGES.ORDER.NOT_FOUND);
 
   if (status && status !== order.fulfilmentStatus) {
@@ -230,16 +327,19 @@ const updateFulfilment = async (orderId, { status, note }, adminId) => {
   await order.save();
 
   if (status) {
-    const label =
-      `${order.auctionId?.device?.brand || ''} ${order.auctionId?.device?.model || ''}`.trim() ||
-      'your device';
+    const [only] = order.items;
+    const deviceLabel =
+      order.items.length === 1
+        ? `${only.auctionId?.device?.brand || ''} ${only.auctionId?.device?.model || ''}`.trim()
+        : `${order.items.length} devices`;
+    const label = `Order ${order.orderNumber}${deviceLabel ? ` (${deviceLabel})` : ''}`;
 
     const copy = {
       [FULFILMENT_STATUS.DISPATCHED]: ['On its way', `${label} has been dispatched.`],
       [FULFILMENT_STATUS.DELIVERED]: ['Delivered', `${label} has been delivered. Enjoy it.`],
       [FULFILMENT_STATUS.CANCELLED]: [
         'Order cancelled',
-        `Your order for ${label} was cancelled. Our team will be in touch.`,
+        `${label} was cancelled. Our team will be in touch.`,
       ],
     }[status];
 
@@ -249,7 +349,7 @@ const updateFulfilment = async (orderId, { status, note }, adminId) => {
           title: copy[0],
           body: copy[1],
           type: NOTIFICATION_TYPE.AUCTION,
-          data: { orderId: String(order._id), fulfilmentStatus: status },
+          data: { orderId: String(order._id), orderNumber: order.orderNumber, fulfilmentStatus: status },
         });
       } catch (err) {
         console.error('[Order] notification failed', String(order._id), err.message);
@@ -263,12 +363,17 @@ const updateFulfilment = async (orderId, { status, note }, adminId) => {
 /** What Grest owes each vendor — the settlement view, since there is no payout. */
 const vendorSettlement = async () => {
   const rows = await Order.aggregate([
-    { $match: { paidAt: { $ne: null }, sellerType: 'VENDOR' } },
+    // Per device, not per order: one cart order can hold devices from
+    // several sellers, and each is owed only for their own.
+    { $match: { paidAt: { $ne: null }, 'items.sellerType': 'VENDOR' } },
+    { $unwind: '$items' },
+    { $match: { 'items.sellerType': 'VENDOR' } },
     {
       $group: {
-        _id: '$sellerId',
-        orders: { $sum: 1 },
-        grossPaise: { $sum: '$amountPaise' },
+        _id: '$items.sellerId',
+        orders: { $addToSet: '$_id' },
+        devices: { $sum: 1 },
+        grossPaise: { $sum: '$items.amountPaise' },
       },
     },
     { $sort: { grossPaise: -1 } },
@@ -278,14 +383,17 @@ const vendorSettlement = async () => {
 
   return rows.map((row) => ({
     seller: row._id,
-    orders: row.orders,
+    orders: row.orders.length,
+    devices: row.devices,
     grossPaise: row.grossPaise,
     grossInr: row.grossPaise / 100,
   }));
 };
 
 module.exports = {
+  openForCheckout,
   createForAuction,
+  attachPayment,
   markPaid,
   cancelUnpaidForBuyer,
   getForBuyer,

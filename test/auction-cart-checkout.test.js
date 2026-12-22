@@ -75,15 +75,21 @@ describe('auction cart checkout', () => {
     expect(String(soldA.paymentId)).toBe(String(payment._id));
     expect(String(soldB.paymentId)).toBe(String(payment._id));
 
-    const [orderA, orderB] = await Promise.all([
-      Order.findOne({ auctionId: a._id }),
-      Order.findOne({ auctionId: b._id }),
-    ]);
-    expect(orderA.paidAt).toBeTruthy();
-    expect(orderB.paidAt).toBeTruthy();
-    // Each order keeps its own device price, never the combined cart total.
-    expect(orderA.amountPaise).toBe(1000000);
-    expect(orderB.amountPaise).toBe(1200000);
+    // One order for the whole cart, each device at its own price.
+    const orders = await Order.find({ 'items.auctionId': { $in: [a._id, b._id] } });
+    expect(orders).toHaveLength(1);
+    const [order] = orders;
+    expect(order.orderNumber).toMatch(/^BD-\d{4}\/\d{2}\/\d{3,}$/);
+    expect(res.body.data.orderNumber).toBe(order.orderNumber);
+    expect(order.source).toBe('CART');
+    expect(order.paidAt).toBeTruthy();
+    expect(String(order.paymentId)).toBe(String(payment._id));
+    expect(order.razorpayOrderId).toBe('order_cart_1');
+    expect(order.amountPaise).toBe(2200000);
+    expect(order.auctionId).toBeNull();
+    const price = (id) => order.items.find((i) => String(i.auctionId) === String(id)).amountPaise;
+    expect(price(a._id)).toBe(1000000);
+    expect(price(b._id)).toBe(1200000);
   });
 
   it('drops an item reassigned to another bidder and charges only for what is left', async () => {

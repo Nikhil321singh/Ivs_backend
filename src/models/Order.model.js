@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { ORDER_SOURCE, FULFILMENT_STATUS } = require('../constants/auctionEnums');
+const orderNumber = require('../utils/orderNumber');
 
 const { Schema } = mongoose;
 
@@ -33,6 +34,21 @@ const addressSchema = new Schema(
   { _id: false }
 );
 
+/**
+ * One device in the order. Every order has at least one; a cart order has one
+ * per device. The price is the device's own, so the order total is their sum.
+ */
+const itemSchema = new Schema(
+  {
+    auctionId: { type: Schema.Types.ObjectId, ref: 'Auction', required: true },
+    sellerId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    sellerType: { type: String, default: null },
+    bidId: { type: Schema.Types.ObjectId, ref: 'Bid', default: null },
+    amountPaise: { type: Number, required: true, min: 0 },
+  },
+  { _id: false }
+);
+
 const noteSchema = new Schema(
   {
     text: { type: String, required: true, trim: true },
@@ -44,10 +60,16 @@ const noteSchema = new Schema(
 
 const orderSchema = new Schema(
   {
+    // What the buyer sees and quotes: BD-2026/12/001. Assigned on creation.
+    orderNumber: { type: String, default: null },
+    // Every device in the order — see itemSchema.
+    items: { type: [itemSchema], default: [] },
+    // The single device of a one-device order (auction win, Buy Now). Kept so
+    // older screens keep working; null on a cart order — read `items` instead.
     auctionId: {
       type: Schema.Types.ObjectId,
       ref: 'Auction',
-      required: true,
+      default: null,
     },
     buyerId: {
       type: Schema.Types.ObjectId,
@@ -56,12 +78,14 @@ const orderSchema = new Schema(
     },
     // Who Grest owes for this device. The Grest system account on a platform
     // listing; a real user on a vendor one.
+    // As auctionId: set on a one-device order, null on a cart order, whose
+    // devices may come from several sellers (see items).
     sellerId: {
       type: Schema.Types.ObjectId,
       ref: 'User',
-      required: true,
+      default: null,
     },
-    sellerType: { type: String, required: true },
+    sellerType: { type: String, default: null },
     source: {
       type: String,
       enum: Object.values(ORDER_SOURCE),
@@ -70,6 +94,7 @@ const orderSchema = new Schema(
     // What the buyer owes, in paise. Copied at order time from the winning bid
     // (or the Buy Now price) so a later cascade or relist cannot change the
     // price of an order already placed.
+    // The order total: the sum of the items.
     amountPaise: {
       type: Number,
       required: true,
@@ -86,6 +111,8 @@ const orderSchema = new Schema(
       ref: 'Payment',
       default: null,
     },
+    // The Razorpay order currently opened to pay for this order.
+    razorpayOrderId: { type: String, default: null },
     paidAt: { type: Date, default: null },
     // Collected BEFORE payment — there is no sense taking money for something
     // we cannot deliver. Null only on an order still being composed.
@@ -115,6 +142,30 @@ orderSchema.index({ sellerId: 1, createdAt: -1 });
 // relisted device gets a NEW auction, so this stays unique in practice while
 // still allowing a cancelled order to be superseded.
 orderSchema.index({ auctionId: 1, createdAt: -1 });
+orderSchema.index({ 'items.auctionId': 1 });
+orderSchema.index(
+  { orderNumber: 1 },
+  { unique: true, partialFilterExpression: { orderNumber: { $type: 'string' } } }
+);
+
+orderSchema.pre('validate', async function assignNumberAndItems() {
+  // A one-device order written the old way (top-level auctionId only, as the
+  // NEFT settlement does) still gets its item.
+  if (!this.items.length && this.auctionId) {
+    this.items = [
+      {
+        auctionId: this.auctionId,
+        sellerId: this.sellerId,
+        sellerType: this.sellerType,
+        bidId: this.bidId,
+        amountPaise: this.amountPaise,
+      },
+    ];
+  }
+  if (this.isNew && !this.orderNumber) {
+    this.orderNumber = await orderNumber.next(this.createdAt || new Date());
+  }
+});
 
 orderSchema.set('toJSON', {
   transform: (_doc, ret) => {
