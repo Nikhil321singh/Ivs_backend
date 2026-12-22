@@ -1,6 +1,8 @@
 /* Read-only: find auction payments stuck at CREATED in our DB that Razorpay
-   actually CAPTURED (missed webhooks). No writes. Reconcile each with
-   scripts/reconcile-razorpay-order.js <order_id>.
+   actually CAPTURED (missed webhooks) — single-device (auctionId) and cart
+   checkouts (auctionIds) alike. No writes. Reconcile each with
+   scripts/reconcile-razorpay-order.js <order_id> (it replays the webhook
+   generically, so it settles a cart payment the same way as a single one).
    Run: node scripts/_scan-uncaptured.js [days]  (default 30) */
 const axios = require('axios');
 const mongoose = require('mongoose');
@@ -19,7 +21,7 @@ const r = (p) => (p == null ? '—' : '₹' + (p / 100).toLocaleString('en-IN'))
   const rows = await Payment.find({
     status: 'CREATED',
     razorpayOrderId: /^order_/, // real gateway orders only (skip manual NEFT refs)
-    auctionId: { $ne: null },
+    $or: [{ auctionId: { $ne: null } }, { auctionIds: { $exists: true, $ne: [] } }],
     createdAt: { $gte: since },
   }).sort({ createdAt: -1 }).lean();
 
@@ -38,13 +40,25 @@ const r = (p) => (p == null ? '—' : '₹' + (p / 100).toLocaleString('en-IN'))
     }
     const cap = items.find((x) => x.status === 'captured');
     if (!cap) continue;
-    const a = await Auction.findById(p.auctionId).select('device status').lean();
-    captured.push({ order: p.razorpayOrderId, amount: p.amountPaise, payId: cap.id, imei: a?.device?.imei, auctionStatus: a?.status });
+
+    if (p.auctionIds?.length) {
+      const auctions = await Auction.find({ _id: { $in: p.auctionIds } }).select('device status').lean();
+      captured.push({
+        order: p.razorpayOrderId,
+        amount: p.amountPaise,
+        payId: cap.id,
+        cart: auctions.map((a) => `${a.device?.imei || '—'}(${a.status})`).join(', '),
+      });
+    } else {
+      const a = await Auction.findById(p.auctionId).select('device status').lean();
+      captured.push({ order: p.razorpayOrderId, amount: p.amountPaise, payId: cap.id, imei: a?.device?.imei, auctionStatus: a?.status });
+    }
   }
 
   console.log(`\n=== ${captured.length} MISSED-WEBHOOK payment(s): CREATED here, CAPTURED at Razorpay ===`);
   for (const c of captured) {
-    console.log(`  ${c.order}  ${r(c.amount).padEnd(11)} ${c.payId}  imei=${c.imei || '—'}  auction=${c.auctionStatus}`);
+    if (c.cart) console.log(`  ${c.order}  ${r(c.amount).padEnd(11)} ${c.payId}  CART: ${c.cart}`);
+    else console.log(`  ${c.order}  ${r(c.amount).padEnd(11)} ${c.payId}  imei=${c.imei || '—'}  auction=${c.auctionStatus}`);
   }
   if (captured.length) {
     console.log('\nReconcile each with:');

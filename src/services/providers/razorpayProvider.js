@@ -22,7 +22,16 @@ const getKeyId = () => env.razorpay.keyId;
 
 const getCallbackUrl = () => env.razorpay.callbackUrl;
 
-const createOrder = async ({ amountPaise, currency = 'INR', receipt, notes, expiresAt }) => {
+// `expiresAt` is accepted but deliberately NOT sent to Razorpay as `expire_by`:
+// that field requires the "Orders with expiry" feature to be enabled on the
+// Razorpay account, and on this account it is not — Razorpay hard-rejects the
+// whole order with `extra_field_sent` ("expire_by is/are not required and
+// should not be sent"), which cartCheckout/buyNow surfaced as "Unable to
+// create a payment order right now." Our own expiry (Payment.expiresAt,
+// auction.paymentDueAt) is tracked and enforced independently in our DB, so
+// dropping the Razorpay-side field loses no enforcement — see
+// auctionSale.service.js's `capturedAt > expiresAt` check.
+const createOrder = async ({ amountPaise, currency = 'INR', receipt, notes }) => {
   const response = await axios.post(
     `${env.razorpay.apiBaseUrl}/orders`,
     {
@@ -30,7 +39,6 @@ const createOrder = async ({ amountPaise, currency = 'INR', receipt, notes, expi
       currency,
       receipt,
       notes,
-      ...(expiresAt ? { expire_by: Math.floor(expiresAt.getTime() / 1000) } : {}),
     },
     {
       timeout: REQUEST_TIMEOUT,
