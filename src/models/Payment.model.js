@@ -114,6 +114,12 @@ const paymentSchema = new Schema(
       type: [{ type: Schema.Types.ObjectId, ref: 'Auction' }],
       default: [],
     },
+    // The delivery order this auction payment pays for (see Order.model.js).
+    orderId: {
+      type: Schema.Types.ObjectId,
+      ref: 'Order',
+      default: null,
+    },
     expiresAt: {
       type: Date,
       default: null,

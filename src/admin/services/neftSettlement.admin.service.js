@@ -42,7 +42,7 @@ const isReservedBuyNow = (auction, kind) =>
 /** The reserved buyer's open (unpaid, not cancelled) order, if any. */
 const reservedOrder = (auction, buyerId) =>
   Order.findOne({
-    auctionId: auction._id,
+    'items.auctionId': auction._id,
     buyerId,
     paidAt: null,
     fulfilmentStatus: { $ne: FULFILMENT_STATUS.CANCELLED },
@@ -63,7 +63,9 @@ const record = async ({ auctionId, kind, bankRef, method, buyerMobile }, adminId
   // A reserved Buy Now already has the buyer's unpaid order from the click; only
   // a PAID order blocks it. Anything else must have no order at all.
   const existingOrder = await Order.findOne(
-    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : { auctionId: auction._id }
+    reserved
+      ? { 'items.auctionId': auction._id, paidAt: { $ne: null } }
+      : { 'items.auctionId': auction._id }
   ).lean();
   if (existingOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
 
@@ -189,7 +191,9 @@ const settle = async (settlement) => {
   const reserved = isReservedBuyNow(auction, settlement.kind);
 
   const existingOrder = await Order.findOne(
-    reserved ? { auctionId: auction._id, paidAt: { $ne: null } } : { auctionId: auction._id }
+    reserved
+      ? { 'items.auctionId': auction._id, paidAt: { $ne: null } }
+      : { 'items.auctionId': auction._id }
   ).lean();
   if (existingOrder) throw new ApiError(httpStatus.CONFLICT, MESSAGES.ADMIN.NEFT_ALREADY_ORDERED);
 

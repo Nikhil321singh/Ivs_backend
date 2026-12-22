@@ -1,5 +1,6 @@
 const Payment = require('../models/Payment.model');
 const Auction = require('../models/Auction.model');
+const Order = require('../models/Order.model');
 const vendorPaymentService = require('./vendorPayment.service');
 const auctionCloser = require('./auctionCloser.service');
 const razorpay = require('./providers/razorpayProvider');
@@ -245,6 +246,15 @@ const describePaid = async (userId, updated) => {
   }
 
   if (updated.purpose === PAYMENT_PURPOSE.AUCTION) {
+    const order = await Order.findOne(
+      updated.orderId ? { _id: updated.orderId } : { paymentId: updated._id }
+    )
+      .select('orderNumber fulfilmentStatus paidAt')
+      .lean();
+    const orderInfo = order
+      ? { order: { id: String(order._id), orderNumber: order.orderNumber, paid: !!order.paidAt } }
+      : {};
+
     // Nothing was credited to a balance — the useful answer is the sale(s)
     // themselves. A cart checkout paid for several devices at once; a
     // single-device win still returns the one `auction` shape clients expect.
@@ -252,6 +262,7 @@ const describePaid = async (userId, updated) => {
       const auctions = await Auction.find({ _id: { $in: updated.auctionIds } }).lean();
       return {
         payment: updated,
+        ...orderInfo,
         auctions: auctions.map((a) => ({ id: String(a._id), status: a.status })),
       };
     }
@@ -259,6 +270,7 @@ const describePaid = async (userId, updated) => {
     const auction = await Auction.findById(updated.auctionId).lean();
     return {
       payment: updated,
+      ...orderInfo,
       auction: auction ? { id: String(auction._id), status: auction.status } : null,
     };
   }

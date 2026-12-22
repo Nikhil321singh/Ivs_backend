@@ -176,7 +176,7 @@ const completeSale = async (payment, { capturedAt = new Date() } = {}) => {
   if (already) {
     // A repeat confirmation. Without this a Buy Now would fall through to the
     // refund below and give back the money for a completed sale.
-    await orderService.markPaid(already._id, payment.userId, payment._id);
+    await orderService.markPaid(payment);
     return already;
   }
 
@@ -340,7 +340,7 @@ const completeSale = async (payment, { capturedAt = new Date() } = {}) => {
   try {
     // Keyed on the buyer too: a Buy Now race can leave a losing buyer's unpaid
     // order on the same auction, and only the payer's order must be marked paid.
-    await orderService.markPaid(sold._id, payment.userId, payment._id);
+    await orderService.markPaid(payment);
   } catch (err) {
     console.error('[Auction] could not mark order paid', String(sold._id), err.message);
   }
@@ -420,13 +420,6 @@ const completeCartSale = async (payment) => {
       continue;
     }
 
-    // eslint-disable-next-line no-await-in-loop
-    try {
-      await orderService.markPaid(sold._id, payment.userId, payment._id);
-    } catch (err) {
-      console.error('[Auction] could not mark cart order paid', String(sold._id), err.message);
-    }
-
     const label = `${sold.device?.brand || ''} ${sold.device?.model || ''}`.trim() || 'the device';
 
     // eslint-disable-next-line no-await-in-loop
@@ -444,6 +437,16 @@ const completeCartSale = async (payment) => {
     ]);
 
     results.push({ auctionId: String(auctionId), auction: sold, sold: true });
+  }
+
+  // One order for the whole cart. Non-fatal for the same reason as completeSale:
+  // the devices are already sold, and the reconciler finishes it later.
+  if (results.some((r) => r.sold)) {
+    try {
+      await orderService.markPaid(payment);
+    } catch (err) {
+      console.error('[Auction] could not mark cart order paid', String(payment._id), err.message);
+    }
   }
 
   return results;

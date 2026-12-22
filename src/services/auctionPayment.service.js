@@ -1,5 +1,6 @@
 const Auction = require('../models/Auction.model');
 const Payment = require('../models/Payment.model');
+const Order = require('../models/Order.model');
 const razorpay = require('./providers/razorpayProvider');
 const auctionCloser = require('./auctionCloser.service');
 const orderService = require('./order.service');
@@ -94,11 +95,14 @@ const createOrder = async (userId, auctionId, { shippingAddress = null } = {}) =
   });
 
   if (open) {
+    await orderService.attachPayment(salesOrder, open);
     return {
       orderId: open.razorpayOrderId,
       amount: open.amountPaise,
       currency: open.currency,
       auctionId: String(auction._id),
+      salesOrderId: String(salesOrder._id),
+      orderNumber: salesOrder.orderNumber,
       razorpayKeyId: razorpay.getKeyId(),
       checkout: razorpay.getCheckoutOptions(),
       reused: true,
@@ -137,12 +141,15 @@ const createOrder = async (userId, auctionId, { shippingAddress = null } = {}) =
   });
 
   await Auction.updateOne({ _id: auction._id }, { paymentId: payment._id });
+  await orderService.attachPayment(salesOrder, payment);
 
   return {
     orderId: order.id,
     amount: amountPaise,
     currency: 'INR',
     auctionId: String(auction._id),
+    salesOrderId: String(salesOrder._id),
+    orderNumber: salesOrder.orderNumber,
     razorpayKeyId: razorpay.getKeyId(),
     checkout: razorpay.getCheckoutOptions(),
     reused: false,
@@ -193,8 +200,10 @@ const buyNow = async (userId, auctionId, { shippingAddress = null } = {}) => {
       status: PAYMENT_STATUS.CREATED,
     });
     if (open) {
+      const order = open.orderId ? await Order.findById(open.orderId) : null;
       return {
         orderId: open.razorpayOrderId,
+        ...(order ? { salesOrderId: String(order._id), orderNumber: order.orderNumber } : {}),
         amount: open.amountPaise,
         currency: open.currency,
         auctionId: String(auction._id),
@@ -291,7 +300,7 @@ const buyNow = async (userId, auctionId, { shippingAddress = null } = {}) => {
     throw new ApiError(httpStatus.INTERNAL_SERVER_ERROR, MESSAGES.PAYMENT.ORDER_CREATE_FAILED);
   }
 
-  await Payment.create({
+  const payment = await Payment.create({
     userId,
     razorpayOrderId: order.id,
     amountPaise: reserved.salePricePaise,
@@ -302,6 +311,7 @@ const buyNow = async (userId, auctionId, { shippingAddress = null } = {}) => {
     expiresAt,
     notes: order.notes || null,
   });
+  await orderService.attachPayment(salesOrder, payment);
 
   return {
     orderId: order.id,
@@ -311,6 +321,7 @@ const buyNow = async (userId, auctionId, { shippingAddress = null } = {}) => {
     expiresAt: expiresAt.toISOString(),
     paymentWindowMinutes: 10,
     salesOrderId: String(salesOrder._id),
+    orderNumber: salesOrder.orderNumber,
     razorpayKeyId: razorpay.getKeyId(),
     checkout: razorpay.getCheckoutOptions(),
   };
