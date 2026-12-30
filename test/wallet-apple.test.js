@@ -47,6 +47,22 @@ describe('apple IAP top-up', () => {
     expect(await balanceOf(user._id)).toBe(100);
   });
 
+  it('credits 25 tokens for the ₹25 pack and records ₹25 paid', async () => {
+    const { user, token } = await createUser();
+    const transactionId = uniqueTxnId();
+    const res = await verify(
+      token,
+      signedTransaction({ transactionId, productId: PRODUCTS.TOKENS_25, price: 25000 })
+    );
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.tokens).toBe(25);
+    expect(await balanceOf(user._id)).toBe(25);
+
+    const payment = await Payment.findOne({ appleTransactionId: transactionId });
+    expect(payment.amountPaise).toBe(2500);
+  });
+
   it('credits even in SUBSCRIPTION billing mode (Apple has already charged)', async () => {
     // No billingMode override: it ships as SUBSCRIPTION, under which Razorpay
     // top-ups are refused. Apple must still credit — the charge already happened.

@@ -12,6 +12,7 @@ const { APPLE_BUNDLE_ID } = require('../../src/constants/applePricing');
 // Product ids, re-exported so specs don't hard-code the strings.
 const PRODUCTS = {
   TOKENS_20: 'com.grest.grestpartners.tokens.20',
+  TOKENS_25: 'com.grest.grestpartners.tokens.25',
   TOKENS_50: 'com.grest.grestpartners.tokens.50',
   TOKENS_100: 'com.grest.grestpartners.tokens.100',
 };

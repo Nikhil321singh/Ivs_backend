@@ -18,6 +18,7 @@ const APPLE_BUNDLE_ID = 'com.grest.grestpartners';
 // Razorpay top-up (see constants/pricing.js).
 const APPLE_PRODUCT_TOKENS = Object.freeze({
   'com.grest.grestpartners.tokens.20': 20,
+  'com.grest.grestpartners.tokens.25': 25,
   'com.grest.grestpartners.tokens.50': 50,
   'com.grest.grestpartners.tokens.100': 100,
   'com.grest.grestpartners.tokens.200': 200,
