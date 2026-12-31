@@ -37,7 +37,7 @@ const deviceRules = (optional) => {
         .withMessage('Device model must be 120 characters or fewer.')
     ),
     body('device.storageGb').optional({ nullable: true }).isInt({ min: 0, max: 4096 }).toInt(),
-    body('device.ramGb').optional({ nullable: true }).isInt({ min: 0, max: 1024 }).toInt(),
+    body('device.ramGb').optional({ nullable: true }).isFloat({ min: 0, max: 1024 }).toFloat(),
     body('device.color').optional({ nullable: true }).trim().isLength({ max: 40 }),
     body('device.imei')
       .optional({ nullable: true })

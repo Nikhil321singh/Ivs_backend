@@ -54,6 +54,16 @@ describe('listing a device', () => {
     expect(res.status).toBe(403);
   });
 
+  it('keeps a fractional RAM size, as on a watch', async () => {
+    const { token } = await createAuctionUser();
+    const device = { brand: 'Samsung', model: 'Galaxy Watch5', storageGb: 16, ramGb: 1.5 };
+
+    const res = await asUser(token).post('/api/v1/auctions').send(draftBody({ device }));
+
+    expect(res.status).toBe(201);
+    expect(res.body.data.auction.device).toMatchObject({ storageGb: 16, ramGb: 1.5 });
+  });
+
   it('creates a draft that is not yet visible or billable', async () => {
     const { user, token } = await createAuctionUser();
 
@@ -1149,6 +1159,18 @@ describe('admin listings and orders', () => {
     expect(auction.sellerType).toBe('PLATFORM');
     expect(auction.status).toBe(AUCTION_STATUS.DRAFT);
     expect(auction.buyNowPricePaise).toBe(2500000);
+  });
+
+  it('lists and publishes a watch with 1.5 GB RAM', async () => {
+    const { token } = await createAdmin();
+    const device = { brand: 'Samsung', model: 'Galaxy Watch5 44mm LTE/GPS', storageGb: 16, ramGb: 1.5 };
+
+    const res = await asAdmin(token).post('/api/v1/admin/auctions').send(listingBody({ device }));
+    expect(res.status).toBe(201);
+    const { id } = res.body.data.auction;
+    expect((await asAdmin(token).post(`/api/v1/admin/auctions/${id}/publish`)).status).toBe(200);
+
+    expect((await Auction.findById(id)).device.ramGb).toBe(1.5);
   });
 
   it('publishes without charging a listing credit', async () => {
