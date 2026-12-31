@@ -2,6 +2,7 @@ const axios = require('axios');
 const env = require('../config/env');
 const ApiError = require('../utils/apiError');
 const httpStatus = require('../constants/httpStatus');
+const PRICING = require('../constants/pricing');
 
 /**
  * The in-app "Gia" assistant's free-text brain (Anthropic / Claude).
@@ -47,7 +48,7 @@ Rules:
   collect anything the tool needs. For an IMEI check you need the 15-digit IMEI
   and the phone model (ask for the customer's name too if it comes up naturally).
   Only call "check_imei" once you have a valid 15-digit IMEI and a device model.
-  That tool charges the user ₹19 and opens a payment screen, so make sure they
+  That tool charges the user ₹${PRICING.FEATURES.IVS_CHECK} and opens a payment screen, so make sure they
   want to proceed before calling it. The other tools just open the relevant
   screen, so you can call them as soon as the user's intent is clear.
 - Before calling "check_imei", make sure the phone model the user gave is a REAL,
@@ -76,7 +77,7 @@ const TOOLS = [
   {
     name: 'check_imei',
     description:
-      "Run the paid CEIR / Sanchar Saathi check that tells the user in seconds if a phone is Clean, Blocked or Stolen, and issues a certificate. This charges the user ₹19 and opens a payment screen. Call ONLY after you have a valid 15-digit primary IMEI and the phone model, and the user has agreed to pay.",
+      `Run the paid CEIR / Sanchar Saathi check that tells the user in seconds if a phone is Clean, Blocked or Stolen, and issues a certificate. This charges the user ₹${PRICING.FEATURES.IVS_CHECK} and opens a payment screen. Call ONLY after you have a valid 15-digit primary IMEI and the phone model, and the user has agreed to pay.`,
     input_schema: {
       type: 'object',
       properties: {

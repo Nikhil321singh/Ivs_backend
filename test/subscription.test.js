@@ -42,7 +42,7 @@ describe('GET /plans', () => {
     expect(pro.discountPercent).toBeGreaterThan(0);
     expect(pro.rates.IVS_CHECK).toBeGreaterThan(0);
     // MRP is derived from the list prices, so the advertised saving is real.
-    expect(pro.mrpPaise).toBe(30 * 1900 + 20 * 5000);
+    expect(pro.mrpPaise).toBe(30 * 2500 + 20 * 5000);
   });
 
   it('prices the custom tier strictly below Pro Max, per check', async () => {

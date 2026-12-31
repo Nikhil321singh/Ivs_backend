@@ -193,6 +193,18 @@ describe('POST /ivs/verify', () => {
     expect(await ImeiLog.countDocuments({ userId: user._id })).toBe(1);
   });
 
+  it('keeps checks saved without a price at ₹19', async () => {
+    const { user, token } = await createFundedUser(500);
+    await ImeiLog.create({
+      userId: user._id, imei1: IMEI, imei1Status: 'CLEAN', allowTransaction: true,
+      referenceId: 'ref-legacy-1', verifiedAt: new Date(),
+    });
+
+    const res = await asUser(token).get('/api/v1/ivs/history');
+
+    expect(res.body.data.items[0].cost).toBe(19);
+  });
+
   it('records the customer name', async () => {
     const { token } = await createFundedUser(500);
     stubCdot(IMEI, 'non-blocked');

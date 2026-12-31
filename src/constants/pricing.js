@@ -17,7 +17,7 @@ module.exports = Object.freeze({
   // Per-feature cost, in tokens. Keys are the featureKey passed to
   // requireBalance() and used as the ledger referenceType.
   FEATURES: Object.freeze({
-    IVS_CHECK: 19,
+    IVS_CHECK: 25,
     DIAGNOSE: 50,
     // Charged once, when a seller PUBLISHES an auction — not for creating a
     // draft, and never again for the same listing however long it runs or

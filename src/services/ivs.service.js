@@ -1,8 +1,11 @@
 const ImeiVerificationLog = require('../models/ImeiVerificationLog.model');
 const ivsProvider = require('./providers/cdotIvsProvider');
 const { IVS_STATUS } = ivsProvider;
-const PRICING = require('../constants/pricing');
 const { BILLING_SOURCE } = require('../constants/entitlementEnums');
+
+// What rows saved without a `cost` show in history. Fixed, so a price change
+// never re-prices old checks.
+const LEGACY_CHECK_COST = 19;
 
 // A definitive CEIR answer is what the customer paid for — mirrors the billing
 // rule in ivs.controller so history rows show the correct "Paid" state.
@@ -137,11 +140,11 @@ const getHistory = async (userId, { page = 1, limit = 20, search } = {}) => {
       allowTransaction: log.allowTransaction,
       charged,
       billingSource: log.billingSource || null,
-      // Legacy rows predate the stored cost, so fall back to the default price
-      // they would have been charged at the time. A credit-billed check has no
+      // Legacy rows predate the stored cost, so fall back to the price at the
+      // time, not today's. A credit-billed check has no
       // token price at all — reporting one would invent a charge that never
       // happened.
-      cost: charged && !billedInCredits ? log.cost ?? PRICING.FEATURES.IVS_CHECK : 0,
+      cost: charged && !billedInCredits ? log.cost ?? LEGACY_CHECK_COST : 0,
       creditsUsed: charged && billedInCredits ? 1 : 0,
       verifiedAt: log.verifiedAt,
       createdAt: log.createdAt,
